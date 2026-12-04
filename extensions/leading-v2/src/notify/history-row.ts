@@ -42,10 +42,19 @@ const roundTokens = (value: number): number =>
 const BASE_COLUMNS =
   "session_id, user_id, message, response, tools_used, metadata, title, created_at";
 
-const PLAIN_SQL = `INSERT INTO history_messages (${BASE_COLUMNS}) VALUES (?, ?, '', ?, NULL, ?, ?, NOW())`;
+function historyTableSql(): string {
+  const database = process.env.LOBSTER_HISTORY_DATABASE?.trim();
+  if (!database) return "history_messages";
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(database))
+    throw new Error("Invalid LOBSTER_HISTORY_DATABASE");
+  return "`" + database + "`.`history_messages`";
+}
 
-const USAGE_SQL =
-  `INSERT INTO history_messages (${BASE_COLUMNS}, ` +
+const PLAIN_SQL = () =>
+  `INSERT INTO ${historyTableSql()} (${BASE_COLUMNS}) VALUES (?, ?, '', ?, NULL, ?, ?, NOW())`;
+
+const USAGE_SQL = () =>
+  `INSERT INTO ${historyTableSql()} (${BASE_COLUMNS}, ` +
   "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens, " +
   "input_cost, output_cost, cache_read_cost, cache_write_cost, total_cost, " +
   "cost_currency, llm_provider, llm_model, llm_calls) " +
@@ -120,7 +129,7 @@ export async function insertHistoryRow(
 
   if (row.usage && !usageColumnsMissing) {
     try {
-      await execute(db, USAGE_SQL, [...base, ...usageParams(row.usage)]);
+      await execute(db, USAGE_SQL(), [...base, ...usageParams(row.usage)]);
       return;
     } catch (error) {
       if ((error as { code?: string }).code !== ER_BAD_FIELD_ERROR) {
@@ -139,5 +148,5 @@ export async function insertHistoryRow(
     }
   }
 
-  await execute(db, PLAIN_SQL, base);
+  await execute(db, PLAIN_SQL(), base);
 }

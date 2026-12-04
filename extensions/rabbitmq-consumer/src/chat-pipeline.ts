@@ -820,7 +820,13 @@ export async function processChatMessage(
     // typed the request directly. Relying on discovery among the full skill
     // catalog made identical report requests follow different evidence/search
     // workflows depending on whether the skill picker happened to be used.
-    const builtinSkillName = chatMsg.builtinSkillName ?? inferBuiltinSkillName(intentText);
+    const unifiedSkills = process.env.SKILLS_UNIFIED_ENABLED === "true";
+    if (unifiedSkills && (chatMsg.builtinSkillName || chatMsg.skillIds?.length)) {
+      throw new Error("SKILL_PROTOCOL_MISMATCH");
+    }
+    const builtinSkillName = unifiedSkills
+      ? undefined
+      : (chatMsg.builtinSkillName ?? inferBuiltinSkillName(intentText));
     auditIntent(
       "builtin-skill",
       !!builtinSkillName,
@@ -933,6 +939,15 @@ export async function processChatMessage(
     // message. Ownership + is_enable are enforced in the lookup; unresolved ids
     // are simply dropped. Failure degrades to an ordinary turn (no skills).
     let selectedSkills: ResolvedSkill[] = [];
+    if (chatMsg.skillRefs !== undefined) {
+      if (!unifiedSkills || chatMsg.skillIds?.length || chatMsg.builtinSkillName)
+        throw new Error("SKILL_SELECTION_CONFLICT");
+      if (chatMsg.skillRefs.length && !skillLookup) throw new Error("SKILL_CATALOG_UNAVAILABLE");
+      selectedSkills = chatMsg.skillRefs.length
+        ? await skillLookup!.resolveVersions(chatMsg.skillRefs, userId, options?.abortSignal)
+        : [];
+      options?.onSkillsResolved?.(selectedSkills);
+    }
     if (!chatMsg.builtinSkillName && chatMsg.skillIds?.length && skillLookup) {
       selectedSkills = await skillLookup.resolveMany(
         chatMsg.skillIds,
@@ -1282,7 +1297,14 @@ export async function processChatMessage(
 
       // Active custom skills: inject their instructions so the agent follows
       // them this turn. Kept out of the visible message (appended to context).
-      const skillContext = selectedSkills.length ? buildSkillContext(selectedSkills) : "";
+      const skillContext = selectedSkills.length
+        ? chatMsg.skillRefs !== undefined
+          ? "\n\n[本轮选定的固定版本技能及参考资料；按以下完整正文执行，不替换为其他版本]\n" +
+            selectedSkills
+              .map((skill) => `技能 #${skill.id}「${skill.name}」\n${skill.content}`)
+              .join("\n\n")
+          : buildSkillContext(selectedSkills)
+        : "";
 
       // Filtering makes the matching skill the only advertised bundled skill;
       // naming it in the prompt additionally requires the normal skill loader
@@ -1507,7 +1529,11 @@ export async function processChatMessage(
         extraSystemPrompt: `${SUHENG_RUNTIME_SYSTEM_PROMPT}\n本轮独立输出目录：${executionWorkspace}。所有新建脚本、中间数据及成品均写入此目录。共享工作区 ${workspace} 的资料只读；修改旧报告须先复制到本轮目录。exec 默认工作目录为本轮目录；不要通过 cd 或绝对写入路径覆盖共享文件。已经发送、上传、提交的操作不可通过暂停撤销，结果未知时先查询状态，不要自动重复执行。`,
         systemPromptMode: builtinSkillName ? "full" : "minimal",
         bootstrapContextMode: "lightweight",
-        ...(builtinSkillName ? { skillFilter: [builtinSkillName] } : {}),
+        ...(chatMsg.skillRefs !== undefined
+          ? { skillFilter: [] }
+          : builtinSkillName
+            ? { skillFilter: [builtinSkillName] }
+            : {}),
         deliver: false,
       });
 

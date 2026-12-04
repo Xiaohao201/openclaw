@@ -3,6 +3,7 @@ import { acquireMysqlPool } from "openclaw/plugin-sdk/mysql-pool";
 import type { PluginLogger } from "../api.js";
 import { cancellableRead } from "./cancellable-read.js";
 import type { HistoryDbConfig } from "./types.js";
+import { resolveVersionedSkills, type SkillRef } from "./versioned-skills.js";
 
 /** Minimal skills projection needed to inject a custom skill into the chat agent. */
 export interface ResolvedSkill {
@@ -20,6 +21,13 @@ export type SkillSummary = Pick<ResolvedSkill, "id" | "name" | "description">;
 /** Hard cap on how many skills we resolve for one turn (mirrors the producer cap). */
 const MAX_SKILLS = 20;
 
+/** Versioned skill selections belong to the AgentScope queue, including debug calls. */
+function assertLegacyLookup(): void {
+  if (process.env.SKILLS_UNIFIED_ENABLED === "true") {
+    throw new Error("SKILL_PROTOCOL_MISMATCH");
+  }
+}
+
 /**
  * Resolve custom `skills` rows by id for a skill-driven chat turn. Mirrors
  * ReportTemplateLookup: the skills table lives in the same history DB
@@ -35,7 +43,10 @@ export class SkillLookup {
   private pool: mysql.Pool | null = null;
 
   constructor(historyDbConfig: HistoryDbConfig) {
-    this.config = historyDbConfig;
+    const database = process.env.SKILLS_MYSQL_DATABASE?.trim();
+    if (database && !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(database))
+      throw new Error("Invalid SKILLS_MYSQL_DATABASE");
+    this.config = { ...historyDbConfig, ...(database ? { database } : {}) };
   }
 
   private async getPool(): Promise<mysql.Pool> {
@@ -51,8 +62,18 @@ export class SkillLookup {
     return this.pool;
   }
 
+  async resolveVersions(
+    refs: SkillRef[],
+    userId: string,
+    signal?: AbortSignal,
+  ): Promise<ResolvedSkill[]> {
+    if (process.env.SKILLS_UNIFIED_ENABLED !== "true") throw new Error("SKILL_CATALOG_DISABLED");
+    return resolveVersionedSkills(await this.getPool(), userId, refs, signal);
+  }
+
   /** Validate an administrator-published name before a queue message can select it. */
   async isPublishedPublicSkill(name: string): Promise<boolean> {
+    assertLegacyLookup();
     const pool = await this.getPool();
     const [rows] = await pool.execute<mysql.RowDataPacket[]>(
       "SELECT id FROM skills WHERE user_id = ? AND COALESCE(slug, name) = ? AND category = 'builtin' AND is_enable = 1 LIMIT 1",
@@ -63,6 +84,7 @@ export class SkillLookup {
 
   /** List enabled skills owned by one user without exposing their instruction bodies. */
   async listForUser(userId: string, logger: PluginLogger): Promise<SkillSummary[]> {
+    assertLegacyLookup();
     const normalizedUserId = userId.trim();
     if (!normalizedUserId) {
       return [];
@@ -102,6 +124,7 @@ export class SkillLookup {
     logger: PluginLogger,
     signal?: AbortSignal,
   ): Promise<ResolvedSkill[]> {
+    assertLegacyLookup();
     // De-dupe + cap defensively; the producer already bounds this, but the
     // lookup must never build an unbounded IN(...) list from a rogue message.
     const ids = [...new Set(skillIds.filter((n) => Number.isInteger(n) && n > 0))].slice(

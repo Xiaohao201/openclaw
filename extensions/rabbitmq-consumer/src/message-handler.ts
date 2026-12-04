@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AttachmentRef, ChatCancelMessage, ChatMessage } from "./types.js";
+import { skillRefsSchema } from "./versioned-skills.js";
 
 /**
  * Zod schema for validating incoming RabbitMQ messages.
@@ -111,6 +112,7 @@ const rabbitMqMessageSchema = z.object({
       topic: z.string().optional(),
       template_id: templateIdSchema,
       skill_ids: skillIdsSchema,
+      skill_refs: skillRefsSchema.optional(),
       builtin_skill_name: builtinSkillNameSchema,
       has_attachment: z.boolean().optional(),
       // Lenient on purpose: validated/filtered by parseAttachments so a bad
@@ -129,6 +131,7 @@ const rabbitMqMessageSchema = z.object({
   topic: z.string().optional(),
   template_id: templateIdSchema,
   skill_ids: skillIdsSchema,
+  skill_refs: skillRefsSchema.optional(),
   builtin_skill_name: builtinSkillNameSchema,
   has_attachment: z.boolean().optional(),
   // Lenient on purpose (validated by parseAttachments, see above).
@@ -212,6 +215,28 @@ export function parseMessage(
     return null;
   }
 
+  // Reject mixed protocols before Zod can discard an unsupported selector.
+  // Pinned versions are accepted only when this consumer uses the unified catalog.
+  const skillFields =
+    process.env.SKILLS_UNIFIED_ENABLED === "true"
+      ? ["skill_ids", "builtin_skill_name"]
+      : ["skill_refs"];
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    skillFields.some(
+      (field) =>
+        Object.hasOwn(parsed, field) ||
+        ("body" in parsed &&
+          parsed.body &&
+          typeof parsed.body === "object" &&
+          Object.hasOwn(parsed.body, field)),
+    )
+  ) {
+    logger?.error("[RABBITMQ_CONSUMER] SKILL_PROTOCOL_MISMATCH");
+    return null;
+  }
+
   const result = rabbitMqMessageSchema.safeParse(parsed);
   if (!result.success) {
     // Surface the validation reason; a silent null made attachment/format
@@ -223,6 +248,10 @@ export function parseMessage(
   }
 
   const msg = result.data;
+  if (msg.skill_refs !== undefined && msg.body?.skill_refs !== undefined) {
+    logger?.error("[RABBITMQ_CONSUMER] SKILL_SELECTION_CONFLICT");
+    return null;
+  }
 
   // Old format: data inside `body` field
   if (msg.body) {
@@ -238,6 +267,7 @@ export function parseMessage(
       // producer can put it wherever the rest of its fields live.
       templateId: msg.body.template_id ?? msg.template_id,
       skillIds: msg.body.skill_ids ?? msg.skill_ids,
+      skillRefs: msg.body.skill_refs ?? msg.skill_refs,
       builtinSkillName: msg.body.builtin_skill_name ?? msg.builtin_skill_name,
       hasAttachment: msg.body.has_attachment ?? msg.has_attachment ?? false,
       attachments: parseAttachments(msg.body.attachments ?? msg.attachments),
@@ -258,6 +288,7 @@ export function parseMessage(
     topic: msg.topic,
     templateId: msg.template_id,
     skillIds: msg.skill_ids,
+    skillRefs: msg.skill_refs,
     builtinSkillName: msg.builtin_skill_name,
     hasAttachment: msg.has_attachment ?? false,
     attachments: parseAttachments(msg.attachments),

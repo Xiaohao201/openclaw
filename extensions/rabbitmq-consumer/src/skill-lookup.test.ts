@@ -40,7 +40,23 @@ describe("SkillLookup", () => {
   afterEach(async () => {
     await lookup.close();
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
   });
+
+  it.each(["resolve", "list", "public"])(
+    "blocks the legacy %s lookup in unified mode before querying mutable rows",
+    async (operation) => {
+      vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+      const result =
+        operation === "resolve"
+          ? lookup.resolveMany([7], "42", logger)
+          : operation === "list"
+            ? lookup.listForUser("42", logger)
+            : lookup.isPublishedPublicSkill("new-skill");
+      await expect(result).rejects.toThrow("SKILL_PROTOCOL_MISMATCH");
+      expect(mockExecute).not.toHaveBeenCalled();
+    },
+  );
 
   it("checks administrator ownership, publication and enablement for new built-in names", async () => {
     mockExecute.mockResolvedValueOnce([[{ id: 99 }], undefined]);

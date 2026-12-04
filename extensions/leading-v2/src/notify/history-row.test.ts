@@ -176,3 +176,28 @@ it("retains schedule identity when usage columns are unavailable", async () => {
   expect(params[4]).toBe("Saved title");
   expect(JSON.parse(String(params[3]))).toEqual({ usage: usage.detail, schedule });
 });
+
+it("routes scheduled results and usage into the same production history database", async () => {
+  vi.stubEnv("LOBSTER_HISTORY_DATABASE", "agentscope_service");
+  try {
+    mockExecute.mockResolvedValue({ insertId: 9 });
+    await insertHistoryRow(db, row);
+    await insertHistoryRow(db, { ...row, usage });
+    for (const call of mockExecute.mock.calls) {
+      expect(call[0]).toEqual(db);
+      expect(call[1]).toContain("INSERT INTO `agentscope_service`.`history_messages`");
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("does not write notifications with an invalid storage database", async () => {
+  vi.stubEnv("LOBSTER_HISTORY_DATABASE", "database; DROP");
+  try {
+    await expect(insertHistoryRow(db, row)).rejects.toThrow("Invalid LOBSTER_HISTORY_DATABASE");
+    expect(mockExecute).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

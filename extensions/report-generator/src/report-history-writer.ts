@@ -47,10 +47,15 @@ export interface ReportMetadata {
  */
 export class ReportHistoryWriter {
   private readonly config: HistoryDbConfig;
+  private readonly tableSql: string;
   private pool: mysql.Pool | null = null;
 
   constructor(config: HistoryDbConfig) {
     this.config = config;
+    const database = process.env.LOBSTER_HISTORY_DATABASE?.trim();
+    if (database && !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(database))
+      throw new Error("Invalid LOBSTER_HISTORY_DATABASE");
+    this.tableSql = database ? "`" + database + "`.`history_messages`" : "history_messages";
   }
 
   private getPool(): mysql.Pool {
@@ -62,7 +67,7 @@ export class ReportHistoryWriter {
 
   async isCancellationRequested(historyId: number, userId: string): Promise<boolean> {
     const [rows] = await this.getPool().execute<mysql.RowDataPacket[]>({
-      sql: "SELECT JSON_UNQUOTE(JSON_EXTRACT(CASE WHEN JSON_VALID(metadata) THEN metadata ELSE JSON_OBJECT() END, '$.cancelRequested')) AS requested FROM history_messages WHERE id = ? AND user_id = ? LIMIT 1",
+      sql: `SELECT JSON_UNQUOTE(JSON_EXTRACT(CASE WHEN JSON_VALID(metadata) THEN metadata ELSE JSON_OBJECT() END, '$.cancelRequested')) AS requested FROM ${this.tableSql} WHERE id = ? AND user_id = ? LIMIT 1`,
       values: [historyId, userId],
       timeout: 3_000,
     });
@@ -83,7 +88,7 @@ export class ReportHistoryWriter {
 
     const [rows] = await execWithRetry<mysql.RowDataPacket[]>(
       pool,
-      "SELECT metadata FROM history_messages WHERE id = ?",
+      `SELECT metadata FROM ${this.tableSql} WHERE id = ?`,
       [historyId],
     );
     if (!rows || rows.length === 0) {
@@ -98,7 +103,7 @@ export class ReportHistoryWriter {
     }
     await execWithRetry(
       pool,
-      `UPDATE history_messages SET metadata = JSON_SET(CASE WHEN JSON_VALID(metadata) THEN CASE WHEN JSON_TYPE(metadata) = 'OBJECT' THEN metadata ELSE JSON_OBJECT() END ELSE JSON_OBJECT() END, ${entries.map(() => "?, CAST(? AS JSON)").join(", ")}) WHERE id = ?`,
+      `UPDATE ${this.tableSql} SET metadata = JSON_SET(CASE WHEN JSON_VALID(metadata) THEN CASE WHEN JSON_TYPE(metadata) = 'OBJECT' THEN metadata ELSE JSON_OBJECT() END ELSE JSON_OBJECT() END, ${entries.map(() => "?, CAST(? AS JSON)").join(", ")}) WHERE id = ?`,
       [
         ...entries.flatMap(([key, value]) => [`$.${JSON.stringify(key)}`, JSON.stringify(value)]),
         historyId,
@@ -158,7 +163,7 @@ export class ReportHistoryWriter {
     try {
       await execWithRetry(
         pool,
-        `UPDATE history_messages SET
+        `UPDATE ${this.tableSql} SET
            input_tokens = COALESCE(input_tokens, 0) + ?,
            output_tokens = COALESCE(output_tokens, 0) + ?,
            cache_read_tokens = COALESCE(cache_read_tokens, 0) + ?,

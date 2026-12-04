@@ -20,5 +20,10 @@ export function getSkillsDbCachedUserId(): number | undefined {
 
 /** Sync read of the cached DB skill entries; empty until a loader primes it. */
 export function loadSkillEntriesFromDb(_userId?: string): SkillEntry[] {
+  // A process-wide synchronous cache cannot re-check current catalog grants.
+  // Unified catalog reads must use the asynchronous authorized snapshot reader.
+  if (process.env.SKILLS_UNIFIED_ENABLED === "true") {
+    return [];
+  }
   return syncCache ?? [];
 }

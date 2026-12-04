@@ -2983,6 +2983,131 @@ describe("processChatMessage", () => {
     expect(onSkillsResolved).toHaveBeenCalledWith(resolvedSkills);
   });
 
+  it("keeps complete pinned skill content and resources in the model context", async () => {
+    vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+    const ref = { id: 7, version: 2, sha256: "a".repeat(64) };
+    const content = "PINNED_START" + "x".repeat(60_000) + "PINNED_RESOURCE_END";
+    let capturedMessage = "";
+    let capturedFilter: string[] | undefined;
+    const runtime = createRuntimeMock({
+      workspaceDir,
+      onRun: () => {},
+      onRunArgs: (args) => {
+        capturedMessage = args.message;
+        capturedFilter = args.skillFilter;
+      },
+      sessionMessages: [{ role: "assistant", content: "ok" }],
+    });
+    const { historyManager } = createHistoryManagerMock();
+    const resolveVersions = vi.fn(async () => [
+      { id: 7, name: "Pinned", description: "", content },
+    ]);
+    const skillLookup = { resolveVersions } as unknown as SkillLookup;
+    try {
+      await processChatMessage(
+        { ...createChatMessage(), skillRefs: [ref] },
+        historyManager,
+        mercureConfig,
+        runtime,
+        logger,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        skillLookup,
+      );
+      expect(resolveVersions).toHaveBeenCalledWith([ref], USER_ID, undefined);
+      expect(capturedMessage).toContain("PINNED_START");
+      expect(capturedMessage).toContain("PINNED_RESOURCE_END");
+      expect(capturedFilter).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("does not run the model when a pinned skill is no longer authorized", async () => {
+    vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+    const onRun = vi.fn();
+    const runtime = createRuntimeMock({ workspaceDir, onRun, sessionMessages: [] });
+    const { historyManager } = createHistoryManagerMock();
+    const skillLookup = {
+      resolveVersions: vi.fn(async () => {
+        throw new Error("SKILL_UNAVAILABLE");
+      }),
+    } as unknown as SkillLookup;
+    try {
+      await processChatMessage(
+        { ...createChatMessage(), skillRefs: [{ id: 7, version: 1, sha256: "a".repeat(64) }] },
+        historyManager,
+        mercureConfig,
+        runtime,
+        logger,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        skillLookup,
+      );
+      expect(onRun).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("does not infer a hardcoded skill after enabling the unified catalog", async () => {
+    vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+    let capturedSkillFilter: string[] | undefined;
+    let capturedMessage = "";
+    const runtime = createRuntimeMock({
+      workspaceDir,
+      onRun: () => {},
+      onRunArgs: (args) => {
+        capturedSkillFilter = args.skillFilter;
+        capturedMessage = args.message;
+      },
+      sessionMessages: [{ role: "assistant", content: "ok" }],
+    });
+    const { historyManager } = createHistoryManagerMock();
+    try {
+      await processChatMessage(
+        { ...createChatMessage(), message: "请撰写该事件舆情速报" },
+        historyManager,
+        mercureConfig,
+        runtime,
+        logger,
+      );
+      expect(capturedMessage).toContain("请撰写该事件舆情速报");
+      expect(capturedSkillFilter).toBeUndefined();
+      expect(capturedMessage).not.toContain("[auto-selected-skill]");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([{ skillIds: [7] }, { builtinSkillName: "new-report" }])(
+    "refuses old skill selectors in direct unified-mode pipeline calls: %j",
+    async (selection) => {
+      vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+      const onRun = vi.fn();
+      const runtime = createRuntimeMock({ workspaceDir, onRun, sessionMessages: [] });
+      const { historyManager } = createHistoryManagerMock();
+      try {
+        await processChatMessage(
+          { ...createChatMessage(), ...selection },
+          historyManager,
+          mercureConfig,
+          runtime,
+          logger,
+        );
+        expect(onRun).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("runs with only the selected bundled skill and ignores custom skill ids", async () => {
     let capturedSkillFilter: string[] | undefined;
     let capturedToolsAllow: string[] | undefined;
