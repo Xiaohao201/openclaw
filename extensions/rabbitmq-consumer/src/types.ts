@@ -133,6 +133,8 @@ export interface ChatMessage {
    * context — never spliced into the visible message. Absent for ordinary chat.
    */
   skillIds?: number[];
+  /** Website-pinned published versions; permissions are rechecked on receipt. */
+  skillRefs?: Array<{ id: number; version: number; sha256: string }>;
   /**
    * One bundled OpenClaw skill selected from a first-party frontend card.
    * When present, the agent run exposes only this skill and ignores custom

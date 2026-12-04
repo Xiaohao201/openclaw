@@ -614,3 +614,38 @@ vi.mock("openclaw/plugin-sdk/mysql-pool", async () => {
     acquireMysqlPool: (config: import("mysql2/promise").PoolOptions) => mysql.createPool(config),
   };
 });
+
+it("routes production history into its own database without moving role lookups", async () => {
+  vi.stubEnv("LOBSTER_HISTORY_DATABASE", "agentscope_service");
+  const manager = new HistoryManager(DB_CONFIG);
+  try {
+    mockExecute.mockReset();
+    mockExecute.mockResolvedValue([[], undefined]);
+    await manager.getRecord(42);
+    expect(mockExecute.mock.calls[0][0]).toContain("FROM `agentscope_service`.`history_messages`");
+    await manager.updateResponse(42, "answer");
+    expect(mockExecute.mock.calls[1][0]).toContain(
+      "UPDATE `agentscope_service`.`history_messages`",
+    );
+    const debug = new HistoryManager(DB_CONFIG, undefined, "history_test");
+    try {
+      await debug.getRecord(42);
+      expect(mockExecute.mock.calls[2][0]).toContain("FROM `history_test`");
+      expect(mockExecute.mock.calls[2][0]).not.toContain("agentscope_service");
+    } finally {
+      await debug.close();
+    }
+  } finally {
+    await manager.close();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("rejects malformed production history identifiers before creating pools", () => {
+  vi.stubEnv("LOBSTER_HISTORY_DATABASE", "invalid.database");
+  try {
+    expect(() => new HistoryManager(DB_CONFIG)).toThrow("Invalid MySQL table identifier");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

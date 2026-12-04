@@ -1,0 +1,97 @@
+import { createHash } from "node:crypto";
+import { afterEach, expect, it, vi } from "vitest";
+import { resolveVersionedSkills, skillRefsSchema } from "./versioned-skills.js";
+
+afterEach(() => vi.unstubAllEnvs());
+function fixture(overrides: Record<string, unknown> = {}, accountId: string | null = "42") {
+  const snapshot_json = JSON.stringify({
+    schema: 1,
+    name: "Pinned report",
+    slug: "pinned-report",
+    description: "",
+    content: "VERSION_ONE",
+    references: "",
+    resources: [
+      { path: "references/context.md", mediaType: "text/markdown", content: "PINNED_RESOURCE" },
+    ],
+    scripts: [],
+    requiredCapabilities: [],
+  });
+  const sha256 = createHash("sha256").update(snapshot_json).digest("hex");
+  const ref = { id: 7, version: 1, sha256 };
+  const execute = vi.fn(async (sql: string) => {
+    if (sql.includes("JOIN skill_versions"))
+      return [
+        [
+          {
+            id: 7,
+            user_id: "42",
+            scope: "personal",
+            slug: "pinned-report",
+            is_enable: 1,
+            archived_at: null,
+            version: 1,
+            published_at: new Date(0),
+            snapshot_json,
+            sha256,
+            ...overrides,
+          },
+        ],
+        [],
+      ];
+    if (sql.includes("skill_principals")) return [accountId ? [{ account_id: accountId }] : [], []];
+    if (sql.includes("entity_auth")) return [[{ masterId: 100, slaveId: 200 }], []];
+    if (sql.includes("legal_user_group")) return [[{ groupId: 300 }], []];
+    throw new Error("Unexpected query");
+  });
+  return { pool: { execute } as never, execute, ref };
+}
+
+it("loads the selected published version and its resources without a mutable-content fallback", async () => {
+  const f = fixture({ current_version: 9, content: "DRAFT" });
+  const rows = await resolveVersionedSkills(f.pool, "42", [f.ref]);
+  expect(rows[0].content).toContain("VERSION_ONE");
+  expect(rows[0].content).toContain("PINNED_RESOURCE");
+  expect(rows[0].content).not.toContain("DRAFT");
+  expect(f.execute.mock.calls[0][0]).toContain("v.version=?");
+});
+it.each([
+  { user_id: "43" },
+  { archived_at: new Date() },
+  { is_enable: 0 },
+  { published_at: null },
+  { version: 2 },
+])("refuses inaccessible versions: %j", async (override) => {
+  const f = fixture(override);
+  await expect(resolveVersionedSkills(f.pool, "42", [f.ref])).rejects.toThrow("SKILL_UNAVAILABLE");
+});
+it("does not grant administrators access to somebody else's personal skill", async () => {
+  const f = fixture({ user_id: "43" }, "126");
+  await expect(resolveVersionedSkills(f.pool, "42", [f.ref])).rejects.toThrow("SKILL_UNAVAILABLE");
+});
+it("rechecks public grants and refuses absent principals or malformed visibility", async () => {
+  for (const visibility of [
+    { masterIds: [100], slaveIds: [] },
+    { masterIds: [], slaveIds: [], groupIds: [300] },
+  ]) {
+    const f = fixture({ scope: "public", card_visibility: visibility });
+    expect(await resolveVersionedSkills(f.pool, "42", [f.ref])).toHaveLength(1);
+  }
+  for (const f of [
+    fixture({ scope: "public", card_visibility: { masterIds: [999], slaveIds: [] } }),
+    fixture({ scope: "public" }, null),
+    fixture({ scope: "public", card_visibility: "broken" }, "126"),
+  ]) {
+    await expect(resolveVersionedSkills(f.pool, "42", [f.ref])).rejects.toThrow(
+      "SKILL_UNAVAILABLE",
+    );
+  }
+});
+it("rejects digest corruption and duplicate or malformed references", async () => {
+  const f = fixture({ snapshot_json: "{}" });
+  await expect(resolveVersionedSkills(f.pool, "42", [f.ref])).rejects.toThrow(
+    "SKILL_VERSION_INVALID",
+  );
+  expect(skillRefsSchema.safeParse([f.ref, f.ref]).success).toBe(false);
+  expect(skillRefsSchema.safeParse([{ ...f.ref, id: "7" }]).success).toBe(false);
+});

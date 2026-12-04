@@ -1,9 +1,45 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseCancel, parseMessage } from "./message-handler.js";
 
 const buf = (obj: unknown): Buffer => Buffer.from(JSON.stringify(obj), "utf-8");
+afterEach(() => vi.unstubAllEnvs());
 
 describe("parseMessage", () => {
+  it.each([{ skill_ids: [7] }, { builtin_skill_name: "new-report" }])(
+    "refuses legacy skill selection after enabling the unified catalog: %j",
+    (selection) => {
+      vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+      for (const envelope of [
+        { id: 5, message: "hello", user_id: 42, ...selection },
+        { id: 5, body: { message: "hello", user_id: 42, ...selection } },
+      ]) {
+        const errors: string[] = [];
+        expect(
+          parseMessage(buf(envelope), { error: (message) => errors.push(message) }),
+        ).toBeNull();
+        expect(errors.join("\n")).toContain("SKILL_PROTOCOL_MISMATCH");
+      }
+      expect(parseMessage(buf({ id: 5, message: "hello", user_id: 42 }))).not.toBeNull();
+    },
+  );
+
+  it.each([[], [{ id: 7, version: 1, sha256: "a".repeat(64) }], null])(
+    "refuses the AgentScope versioned skill protocol without silently dropping selection: %j",
+    (skillRefs) => {
+      for (const envelope of [
+        { id: 5, message: "hello", user_id: 42, skill_refs: skillRefs },
+        { id: 5, body: { message: "hello", user_id: 42, skill_refs: skillRefs } },
+        { id: 5, skill_refs: skillRefs, body: { message: "hello", user_id: 42 } },
+      ]) {
+        const errors: string[] = [];
+        expect(
+          parseMessage(buf(envelope), { error: (message) => errors.push(message) }),
+        ).toBeNull();
+        expect(errors.join("\n")).toContain("SKILL_PROTOCOL_MISMATCH");
+      }
+    },
+  );
+
   it("returns null for non-JSON input", () => {
     expect(parseMessage(Buffer.from("not json", "utf-8"))).toBeNull();
   });
@@ -273,3 +309,30 @@ describe("parseCancel", () => {
     expect(parseCancel(buf({ type: "cancel", id: 17, user_id: "" }))).toBeNull();
   });
 });
+
+it("accepts pinned versions only in unified mode and rejects conflicting envelopes", () => {
+  vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+  const refs = [{ id: 7, version: 2, sha256: "a".repeat(64) }];
+  expect(
+    parseMessage(buf({ id: 5, message: "hello", user_id: 42, skill_refs: refs }))?.skillRefs,
+  ).toEqual(refs);
+  expect(
+    parseMessage(buf({ id: 5, body: { message: "hello", user_id: 42, skill_refs: refs } }))
+      ?.skillRefs,
+  ).toEqual(refs);
+  expect(parseMessage(buf({ id: 5, message: "hello", skill_refs: [] }))?.skillRefs).toEqual([]);
+  for (const skill_refs of [null, [{ ...refs[0], id: "7" }], [refs[0], refs[0]]]) {
+    expect(parseMessage(buf({ id: 5, message: "hello", skill_refs }))).toBeNull();
+  }
+  expect(
+    parseMessage(buf({ id: 5, skill_refs: refs, body: { message: "hello", skill_refs: [] } })),
+  ).toBeNull();
+});
+
+it.each([null, [], 42, "not an envelope"])(
+  "rejects non-object JSON without throwing: %j",
+  (value) => {
+    vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+    expect(parseMessage(buf(value))).toBeNull();
+  },
+);

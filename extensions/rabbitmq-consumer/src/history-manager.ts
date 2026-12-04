@@ -66,7 +66,13 @@ export class HistoryManager {
   ) {
     this.readerConfig = readerConfig;
     this.writerConfig = writerConfig ?? null;
-    this.tableSql = quoteTableIdentifier(tableName);
+    const database =
+      tableName === DEFAULT_HISTORY_TABLE
+        ? process.env.LOBSTER_HISTORY_DATABASE?.trim()
+        : undefined;
+    this.tableSql = database
+      ? `${quoteTableIdentifier(database)}.${quoteTableIdentifier(tableName)}`
+      : quoteTableIdentifier(tableName);
   }
 
   private createPool(config: HistoryDbConfig | WriterDbConfig): mysql.Pool {

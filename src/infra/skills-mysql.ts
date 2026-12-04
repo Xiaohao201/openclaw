@@ -14,7 +14,7 @@ import type {
 } from "../agents/skills/types.js";
 import { loadConfig } from "../config/config.js";
 import { parseFrontmatterBlock } from "../markdown/frontmatter.js";
-import { readFileWithinRoot, writeFileWithinRoot } from "./fs-safe.js";
+import { mkdirPathWithinRoot, readFileWithinRoot, writeFileWithinRoot } from "./fs-safe.js";
 import { acquireMysqlPool } from "./mysql-pool.js";
 import {
   observeSkillMaterialization,
@@ -38,6 +38,14 @@ import {
 } from "./skill-resources.js";
 import { resolveStorageSkillSlug, withStorageSkillIdentity } from "./skill-storage-identity.js";
 import { getSkillsDbCachedUserId, setSkillsDbCache } from "./skills-db-cache.js";
+import {
+  assertLegacySkillWriter,
+  fetchUnifiedSkills,
+  readUnifiedSkillResource,
+  rejectAmbiguousUnifiedSlugs,
+  unifiedSkillsEnabled,
+  type UnifiedSkillSnapshot,
+} from "./skills-unified.js";
 
 export interface SkillRow {
   id: number;
@@ -54,6 +62,9 @@ export interface SkillRow {
   scripts: string | null;
   created_at: Date;
   updated_at: Date;
+  scope?: "public" | "personal" | null;
+  current_version?: number | null;
+  snapshot?: UnifiedSkillSnapshot;
 }
 
 export const PUBLIC_SKILL_OWNER_ID = 126;
@@ -68,8 +79,10 @@ export const PUBLIC_SKILL_NAMES = [
 const rowSlug = (row: SkillRow): string => row.slug ?? row.name;
 const publicSkillNames = new Set<string>(PUBLIC_SKILL_NAMES);
 const isPublicSkillRow = (row: SkillRow): boolean =>
-  row.user_id === PUBLIC_SKILL_OWNER_ID &&
-  (publicSkillNames.has(rowSlug(row)) || row.category === "builtin");
+  unifiedSkillsEnabled()
+    ? row.scope === "public"
+    : row.user_id === PUBLIC_SKILL_OWNER_ID &&
+      (publicSkillNames.has(rowSlug(row)) || row.category === "builtin");
 const SKILL_SELECT_COLUMNS =
   "id, user_id, COALESCE(slug, name) AS slug, name, description, content, source, category, is_enable, `references`, scripts, created_at, updated_at";
 
@@ -120,6 +133,9 @@ function resolveConfig(): MySqlConfig {
     | undefined;
   const mysqlCfg = feedSearchConfig?.mysql as Record<string, unknown> | undefined;
   const env = process.env;
+  const skillDatabase = env.SKILLS_MYSQL_DATABASE?.trim();
+  if (skillDatabase && !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(skillDatabase))
+    throw new Error("Invalid SKILLS_MYSQL_DATABASE");
 
   // Skills need a writable account; use the unified deployment credentials.
   return {
@@ -127,7 +143,8 @@ function resolveConfig(): MySqlConfig {
     port: Number(env.MYSQL_PORT ?? mysqlCfg?.port ?? 3306),
     user: env.MYSQL_USER ?? (mysqlCfg?.user as string) ?? "",
     password: env.MYSQL_PASSWORD ?? (mysqlCfg?.password as string) ?? "",
-    database: env.MYSQL_DATABASE ?? (mysqlCfg?.database as string) ?? "superworker",
+    database:
+      skillDatabase ?? env.MYSQL_DATABASE ?? (mysqlCfg?.database as string) ?? "superworker",
   };
 }
 
@@ -167,7 +184,7 @@ function extractBundledSkillDescription(content: string): string {
 }
 
 async function ensurePublicSkillRows(p: mysql.Pool): Promise<void> {
-  if (publicSkillsSeeded) {
+  if (unifiedSkillsEnabled() || publicSkillsSeeded) {
     return;
   }
   const bundledSkillsDir = resolveBundledSkillsDir();
@@ -195,6 +212,9 @@ async function ensurePublicSkillRows(p: mysql.Pool): Promise<void> {
 }
 
 async function fetchVisibleSkillRows(p: mysql.Pool, userId: number): Promise<SkillRow[]> {
+  if (unifiedSkillsEnabled()) {
+    return rejectAmbiguousUnifiedSlugs(await fetchUnifiedSkills(p, String(userId)));
+  }
   await ensurePublicSkillRows(p);
   const placeholders = PUBLIC_SKILL_NAMES.map(() => "?").join(", ");
   const [rows] = await p.execute<mysql.RowDataPacket[]>(
@@ -209,6 +229,11 @@ async function fetchVisibleSkillRows(p: mysql.Pool, userId: number): Promise<Ski
 }
 
 export async function refreshSkillsCache(userId?: number): Promise<void> {
+  if (unifiedSkillsEnabled() && userId === undefined) {
+    cachedEntries = [];
+    cacheLoadTime = Date.now();
+    return;
+  }
   const p = getPool();
   const skillRows =
     userId !== undefined
@@ -276,6 +301,14 @@ export async function preloadSkillsCache(userId?: string): Promise<void> {
 }
 
 export async function loadSkillEntriesFromDbAsync(userId?: string): Promise<SkillEntry[]> {
+  if (unifiedSkillsEnabled()) {
+    if (!userId) {
+      return [];
+    }
+    // No positive TTL: every new selection must observe disablement and grants.
+    const rows = rejectAmbiguousUnifiedSlugs(await fetchUnifiedSkills(getPool(), userId));
+    return rows.map((row) => rowToSkillEntry(row));
+  }
   const numericUserId = userId ? Number(userId) : undefined;
   if (
     !cachedEntries ||
@@ -300,6 +333,11 @@ export async function listSkills(
     ? Math.max(0, Math.min(MAX_SKILL_LIST_OFFSET, Math.floor(opts?.offset ?? 0)))
     : 0;
 
+  if (unifiedSkillsEnabled()) {
+    const rows = await fetchUnifiedSkills(p, String(userId));
+    return { skills: rows.slice(offset, offset + limit), total: rows.length };
+  }
+
   const [countRows] = await p.execute<mysql.RowDataPacket[]>(
     "SELECT COUNT(*) as total FROM skills WHERE user_id = ?",
     [userId],
@@ -323,6 +361,9 @@ export async function getSkillById(
   connection?: mysql.PoolConnection,
 ): Promise<SkillRow | null> {
   const p = connection ?? getPool();
+  if (unifiedSkillsEnabled()) {
+    return (await fetchUnifiedSkills(p, String(userId), { id }))[0] ?? null;
+  }
   const [rows] = await p.execute<mysql.RowDataPacket[]>(
     "SELECT id, user_id, COALESCE(slug, name) AS slug, name, description, content, source, category, is_enable, `references`, scripts, created_at, updated_at FROM skills WHERE id = ? AND user_id = ?" +
       (connection ? " FOR UPDATE" : ""),
@@ -339,6 +380,9 @@ export async function getSkillResourcesForUser(
   if (!row) {
     return [];
   }
+  if (unifiedSkillsEnabled()) {
+    return row.snapshot?.resources ?? [];
+  }
   return (await readSkillResources(getPool(), [row.id])).get(row.id) ?? [];
 }
 
@@ -352,6 +396,10 @@ export async function getSkillResourceForUser(
   const safePath = validateResourcePath(resourcePath);
   if (!Number.isSafeInteger(userId) || userId <= 0) {
     throw new Error("Invalid skill user");
+  }
+  if (unifiedSkillsEnabled()) {
+    // The legacy workspace may contain stale bytes or files from bundled seeds.
+    return readUnifiedSkillResource(getPool(), String(userId), name, safePath);
   }
   const placeholders = PUBLIC_SKILL_NAMES.map(() => "?").join(", ");
   // Select the winning skill first: a missing public attachment must not fall back
@@ -416,6 +464,12 @@ export async function getSkillResourceForUser(
  */
 export async function getSkillByName(name: string, userId: number): Promise<SkillRow | null> {
   const p = getPool();
+  if (unifiedSkillsEnabled()) {
+    return (
+      rejectAmbiguousUnifiedSlugs(await fetchUnifiedSkills(p, String(userId), { slug: name }))[0] ??
+      null
+    );
+  }
   const [rows] = await p.execute<mysql.RowDataPacket[]>(
     "SELECT id, user_id, COALESCE(slug, name) AS slug, name, description, content, source, category, is_enable, `references`, scripts, created_at, updated_at FROM skills WHERE COALESCE(slug, name) = ? AND user_id = ? ORDER BY updated_at DESC LIMIT 1",
     [name, userId],
@@ -436,6 +490,7 @@ export async function createSkill(
   userId: number,
   connection?: mysql.PoolConnection,
 ): Promise<SkillRow> {
+  assertLegacySkillWriter();
   validateSkillResourceWrite(data);
   if ((data.resources !== undefined || data.resourceUpdates !== undefined) && !connection) {
     const row = await withSkillTransaction(getPool(), (conn) => createSkill(data, userId, conn));
@@ -500,6 +555,7 @@ export async function updateSkill(
   userId: number,
   connection?: mysql.PoolConnection,
 ): Promise<SkillRow | null> {
+  assertLegacySkillWriter();
   validateSkillResourceWrite(data);
   if ((data.resources !== undefined || data.resourceUpdates !== undefined) && !connection) {
     const row = await withSkillTransaction(getPool(), (conn) =>
@@ -604,6 +660,7 @@ export async function updateSkill(
 }
 
 export async function deleteSkill(id: number, userId: number): Promise<boolean> {
+  assertLegacySkillWriter();
   const p = getPool();
   const [result] = await p.execute<mysql.ResultSetHeader>(
     "DELETE FROM skills WHERE id = ? AND user_id = ?",
@@ -723,13 +780,18 @@ export async function materializeSkillsForUser(
   }
 
   const key = `${numericUserId}::${workspaceDir}`;
-  if (key === materializedKey && Date.now() - materializedAt < CACHE_TTL_MS && cachedEntries) {
+  if (
+    !unifiedSkillsEnabled() &&
+    key === materializedKey &&
+    Date.now() - materializedAt < CACHE_TTL_MS &&
+    cachedEntries
+  ) {
     return cachedEntries;
   }
 
   // Recently failed (DB unreachable/misconfigured): skip without re-blocking the
   // turn. Degrade to whatever was last materialized, or to filesystem skills.
-  if (Date.now() - lastFailureAt < FAILURE_COOLDOWN_MS) {
+  if (!unifiedSkillsEnabled() && Date.now() - lastFailureAt < FAILURE_COOLDOWN_MS) {
     return key === materializedKey && getSkillsDbCachedUserId() === numericUserId
       ? (cachedEntries ?? [])
       : [];
@@ -755,20 +817,36 @@ async function doMaterializeSkills(
   const skillRows = await timing.stage("skills_query", () =>
     fetchVisibleSkillRows(p, numericUserId),
   );
+  const unified = unifiedSkillsEnabled();
   const scriptsBySkill = await timing.stage("scripts_query", () =>
-    fetchSkillScripts(skillRows.map((r) => r.id)),
+    unified
+      ? Promise.resolve(
+          new Map(
+            skillRows.map((row) => [
+              row.id,
+              (row.snapshot?.scripts ?? []).map((script, index) => ({
+                ...script,
+                id: index + 1,
+                skill_id: row.id,
+              })),
+            ]),
+          ),
+        )
+      : fetchSkillScripts(skillRows.map((r) => r.id)),
   );
   const resourcesBySkill = await timing.stage("resources_query", () =>
-    readSkillResources(
-      p,
-      skillRows.map((r) => r.id),
-    ),
+    unified
+      ? Promise.resolve(new Map(skillRows.map((row) => [row.id, row.snapshot?.resources ?? []])))
+      : readSkillResources(
+          p,
+          skillRows.map((r) => r.id),
+        ),
   );
 
   return timing.stage("write_files", async () => {
     const skillsRoot = path.join(workspaceDir, "skills");
     const publicSkillsRoot = path.join(workspaceDir, ".openclaw-public-skills");
-    const bundledSkillsDir = resolveBundledSkillsDir();
+    const bundledSkillsDir = unified ? undefined : resolveBundledSkillsDir();
     const entries: SkillEntry[] = [];
     for (const row of skillRows) {
       const safeName = sanitizeSkillSegment(rowSlug(row));
@@ -776,14 +854,28 @@ async function doMaterializeSkills(
         continue;
       }
       const isPublicSkill = isPublicSkillRow(row);
-      const baseDir = path.join(isPublicSkill ? publicSkillsRoot : skillsRoot, safeName);
+      const baseDir = unified
+        ? path.join(
+            workspaceDir,
+            ".openclaw-catalog-skills",
+            String(row.id),
+            String(row.current_version),
+          )
+        : path.join(isPublicSkill ? publicSkillsRoot : skillsRoot, safeName);
       if (bundledSkillsDir && isPublicSkill && publicSkillNames.has(rowSlug(row))) {
         await fs.cp(path.join(bundledSkillsDir, rowSlug(row)), baseDir, {
           recursive: true,
           force: true,
         });
       }
-      await fs.mkdir(baseDir, { recursive: true });
+      if (unified) {
+        await mkdirPathWithinRoot({
+          rootDir: workspaceDir,
+          relativePath: path.relative(workspaceDir, baseDir),
+        });
+      } else {
+        await fs.mkdir(baseDir, { recursive: true });
+      }
       if ((await fs.lstat(baseDir)).isSymbolicLink()) {
         throw new Error("Skill directory cannot be a symlink");
       }
@@ -793,16 +885,21 @@ async function doMaterializeSkills(
         (await getManagedResourcePaths(baseDir)).map((file) => file.toLowerCase()),
       );
       const legacyScripts = (scriptsBySkill.get(row.id) ?? []).filter(
-        (script) => !managedPaths.has(sanitizeSkillSegment(script.script_name).toLowerCase()),
+        (script) =>
+          unified || !managedPaths.has(sanitizeSkillSegment(script.script_name).toLowerCase()),
       );
       const attachmentIndex = resourceIndex(
         resources,
         row.references,
-        legacyScripts.map((script) => sanitizeSkillSegment(script.script_name)),
+        legacyScripts.map((script) =>
+          unified ? script.script_name : sanitizeSkillSegment(script.script_name),
+        ),
       );
 
       for (const script of legacyScripts) {
-        const safeScript = sanitizeSkillSegment(script.script_name);
+        const safeScript = unified
+          ? validateResourcePath(script.script_name)
+          : sanitizeSkillSegment(script.script_name);
         if (
           !safeScript ||
           ["skill.md", ".openclaw-resource-files.json"].includes(safeScript.toLowerCase())
@@ -815,8 +912,17 @@ async function doMaterializeSkills(
           continue;
         }
         const scriptPath = path.join(baseDir, safeScript);
-        await fs.writeFile(scriptPath, script.script_content ?? "", "utf8");
-        if (process.platform !== "win32") {
+        if (unified) {
+          await writeFileWithinRoot({
+            rootDir: workspaceDir,
+            relativePath: path.relative(workspaceDir, scriptPath),
+            data: script.script_content ?? "",
+          });
+        } else {
+          await fs.writeFile(scriptPath, script.script_content ?? "", "utf8");
+        }
+        // Unified scripts are archived data. Only the legacy path marks scripts executable.
+        if (!unified && process.platform !== "win32") {
           try {
             await fs.chmod(scriptPath, 0o755);
           } catch {
