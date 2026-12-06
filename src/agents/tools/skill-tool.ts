@@ -19,6 +19,7 @@ import {
   type SkillRow,
   updateSkill,
 } from "../../infra/skills-mysql.js";
+import { unifiedSkillsEnabled } from "../../infra/skills-unified.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseFrontmatterBlock } from "../../markdown/frontmatter.js";
 import { bumpSkillsSnapshotVersion } from "../skills/refresh-state.js";
@@ -29,6 +30,7 @@ import {
   readStringParam,
   ToolInputError,
 } from "./common.js";
+import { createCatalogSkillSaveTool } from "./skill-catalog-tool.js";
 
 const log = createSubsystemLogger("skill-tool");
 
@@ -89,6 +91,7 @@ const SkillResourceSchema = Type.Object({
     Type.Literal("text/markdown"),
     Type.Literal("text/plain"),
     Type.Literal("application/json"),
+    Type.Literal("text/html"),
   ]),
   content: Type.String(),
 });
@@ -181,6 +184,16 @@ async function loadExistingSkill(name: string, userId: number): Promise<SkillRow
  * description") does not force the model to restate the whole SKILL.md body.
  */
 export function createSkillSaveTool(opts?: SkillToolOptions): AnyAgentTool {
+  if (unifiedSkillsEnabled()) {
+    return createCatalogSkillSaveTool({
+      trustedUserId: () => resolveTrustedUserId(opts),
+      sessionKey: opts?.agentSessionKey ?? opts?.agentId ?? "",
+      saved: () => {
+        invalidateSkillsMaterializeCache();
+        bumpSkillsSnapshotVersion({ workspaceDir: opts?.workspaceDir, reason: "manual" });
+      },
+    });
+  }
   return {
     label: "Save skill",
     name: "skill_save",
@@ -327,7 +340,14 @@ export function createSkillGetTool(opts?: SkillToolOptions): AnyAgentTool {
       }
       let resources;
       try {
-        resources = await getSkillResourcesForUser(row.id, userId);
+        if (unifiedSkillsEnabled()) {
+          if (!row.snapshot) {
+            throw new Error("SKILL_VERSION_INVALID");
+          }
+          resources = row.snapshot.resources;
+        } else {
+          resources = await getSkillResourcesForUser(row.id, userId);
+        }
       } catch {
         throw new ToolInputError("Could not read skill attachments right now. Please try again.");
       }
@@ -335,6 +355,7 @@ export function createSkillGetTool(opts?: SkillToolOptions): AnyAgentTool {
         ok: true,
         found: true,
         id: row.id,
+        ...(unifiedSkillsEnabled() ? { version: row.current_version, scope: row.scope } : {}),
         name: row.slug ?? row.name,
         title: row.name,
         description: row.description ?? "",
@@ -421,6 +442,7 @@ export function createSkillListTool(opts?: SkillToolOptions): AnyAgentTool {
         total,
         skills: skills.map((row) => ({
           id: row.id,
+          ...(unifiedSkillsEnabled() ? { version: row.current_version, scope: row.scope } : {}),
           name: row.slug ?? row.name,
           title: row.name,
           description: row.description ?? "",

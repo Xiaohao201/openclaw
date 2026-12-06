@@ -20,7 +20,7 @@ function fixture(overrides: Record<string, unknown> = {}, accountId: string | nu
   const sha256 = createHash("sha256").update(snapshot_json).digest("hex");
   const ref = { id: 7, version: 1, sha256 };
   const execute = vi.fn(async (sql: string) => {
-    if (sql.includes("JOIN skill_versions"))
+    if (sql.includes("JOIN skill_versions")) {
       return [
         [
           {
@@ -39,9 +39,16 @@ function fixture(overrides: Record<string, unknown> = {}, accountId: string | nu
         ],
         [],
       ];
-    if (sql.includes("skill_principals")) return [accountId ? [{ account_id: accountId }] : [], []];
-    if (sql.includes("entity_auth")) return [[{ masterId: 100, slaveId: 200 }], []];
-    if (sql.includes("legal_user_group")) return [[{ groupId: 300 }], []];
+    }
+    if (sql.includes("skill_principals")) {
+      return [accountId ? [{ account_id: accountId }] : [], []];
+    }
+    if (sql.includes("entity_auth")) {
+      return [[{ masterId: 100, slaveId: 200 }], []];
+    }
+    if (sql.includes("legal_user_group")) {
+      return [[{ groupId: 300 }], []];
+    }
     throw new Error("Unexpected query");
   });
   return { pool: { execute } as never, execute, ref };
@@ -54,6 +61,50 @@ it("loads the selected published version and its resources without a mutable-con
   expect(rows[0].content).toContain("PINNED_RESOURCE");
   expect(rows[0].content).not.toContain("DRAFT");
   expect(f.execute.mock.calls[0][0]).toContain("v.version=?");
+});
+
+it("reads HTML template source from the pinned snapshot without rendering it", async () => {
+  const html = "<h1>{{COUNT}}</h1><script>fixture()</script>";
+  const snapshot_json = JSON.stringify({
+    schema: 1,
+    name: "Report",
+    slug: "pinned-report",
+    description: "",
+    content: "Use the template as source text.",
+    references: "",
+    resources: [{ path: "templates/report.html", mediaType: "text/html", content: html }],
+    scripts: [],
+    requiredCapabilities: [],
+  });
+  const sha256 = createHash("sha256").update(snapshot_json).digest("hex");
+  const f = fixture({ snapshot_json, sha256 });
+  const [skill] = await resolveVersionedSkills(f.pool, "42", [{ ...f.ref, sha256 }]);
+  expect(skill.content).toContain(html);
+});
+it("rejects template paths containing control characters or Windows path separators", async () => {
+  for (const path of [
+    "templates/bad\u0000.html",
+    "templates/bad\u001f.html",
+    "C:/report.html",
+    "templates\\report.html",
+  ]) {
+    const snapshot_json = JSON.stringify({
+      schema: 1,
+      name: "Report",
+      slug: "pinned-report",
+      description: "",
+      content: "Template source",
+      references: "",
+      resources: [{ path, mediaType: "text/html", content: "<h1>Report</h1>" }],
+      scripts: [],
+      requiredCapabilities: [],
+    });
+    const sha256 = createHash("sha256").update(snapshot_json).digest("hex");
+    const f = fixture({ snapshot_json, sha256 });
+    await expect(resolveVersionedSkills(f.pool, "42", [{ ...f.ref, sha256 }])).rejects.toThrow(
+      "SKILL_VERSION_INVALID",
+    );
+  }
 });
 it.each([
   { user_id: "43" },

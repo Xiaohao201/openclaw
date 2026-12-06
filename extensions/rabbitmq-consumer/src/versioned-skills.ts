@@ -26,7 +26,8 @@ const safePath = z
   .max(240)
   .refine(
     (value) =>
-      !/[\\:\u0000-\u001f]/u.test(value) &&
+      !/[\\:]/u.test(value) &&
+      Array.from(value).every((char) => char.charCodeAt(0) >= 0x20) &&
       !value.startsWith("/") &&
       value.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
   );
@@ -50,7 +51,7 @@ const snapshotSchema = z
         z
           .object({
             path: safePath,
-            mediaType: z.enum(["text/plain", "text/markdown", "application/json"]),
+            mediaType: z.enum(["text/plain", "text/markdown", "application/json", "text/html"]),
             content: text(1_048_576),
           })
           .strict(),
@@ -83,8 +84,9 @@ export async function resolveVersionedSkills(
   signal?: AbortSignal,
 ): Promise<ResolvedSkill[]> {
   const refs = skillRefsSchema.parse(input);
-  if (!/^[1-9]\d{0,15}$/u.test(userId) || !Number.isSafeInteger(Number(userId)))
+  if (!/^[1-9]\d{0,15}$/u.test(userId) || !Number.isSafeInteger(Number(userId))) {
     throw new Error("SKILL_UNAVAILABLE");
+  }
   const read = async (sql: string, values: Array<string | number> = []) =>
     (await cancellableRead(pool, sql, values, signal))[0];
   let principal:
@@ -108,7 +110,9 @@ export async function resolveVersionedSkills(
         userId,
       ]);
       const accountId = rows[0]?.account_id;
-      if (typeof accountId !== "string" || !/^[A-Za-z0-9_-]{1,191}$/u.test(accountId)) return false;
+      if (typeof accountId !== "string" || !/^[A-Za-z0-9_-]{1,191}$/u.test(accountId)) {
+        return false;
+      }
       const admin = (process.env.SKILL_ADMIN_ACCOUNT_IDS ?? "126,1749")
         .split(",")
         .map((v) => v.trim())
@@ -156,25 +160,30 @@ export async function resolveVersionedSkills(
       !(row.scope === "personal"
         ? String(row.user_id) === userId
         : row.scope === "public" && (await canUsePublic(row.card_visibility)))
-    )
+    ) {
       throw new Error("SKILL_UNAVAILABLE");
+    }
     if (
       typeof row.snapshot_json !== "string" ||
       Buffer.byteLength(row.snapshot_json, "utf8") > 12_582_912 ||
       row.sha256 !== ref.sha256 ||
       createHash("sha256").update(row.snapshot_json, "utf8").digest("hex") !== ref.sha256
-    )
+    ) {
       throw new Error("SKILL_VERSION_INVALID");
+    }
     let snapshot: z.infer<typeof snapshotSchema>;
     try {
       snapshot = snapshotSchema.parse(JSON.parse(row.snapshot_json));
     } catch {
       throw new Error("SKILL_VERSION_INVALID");
     }
-    if (snapshot.slug !== row.slug || !snapshot.content.trim() || !snapshot.name.trim())
+    if (snapshot.slug !== row.slug || !snapshot.content.trim() || !snapshot.name.trim()) {
       throw new Error("SKILL_VERSION_INVALID");
+    }
     // Unknown capability contracts must not silently degrade into an ordinary turn.
-    if (snapshot.requiredCapabilities.length) throw new Error("SKILL_CAPABILITY_UNAVAILABLE");
+    if (snapshot.requiredCapabilities.length) {
+      throw new Error("SKILL_CAPABILITY_UNAVAILABLE");
+    }
     // Inline pinned reference material prevents a later publication changing this queued turn.
     // Archived scripts are not executed or materialized by this reader.
     const content = [
@@ -188,7 +197,9 @@ export async function resolveVersionedSkills(
       .filter(Boolean)
       .join("\n\n");
     totalBytes += Buffer.byteLength(content, "utf8");
-    if (totalBytes > 1_048_576) throw new Error("SKILL_CONTEXT_TOO_LARGE");
+    if (totalBytes > 1_048_576) {
+      throw new Error("SKILL_CONTEXT_TOO_LARGE");
+    }
     selected.push({ id: ref.id, name: snapshot.name, description: snapshot.description, content });
   }
   signal?.throwIfAborted();
