@@ -46,3 +46,17 @@ Validation from this repository:
 ```sh
 pnpm test test/scripts/configure-production-storage.test.ts
 ```
+
+## Personal skill saves
+
+Once unified skill reads are configured, chat saves reuse that same MySQL
+connection. All authenticated users can save their own personal skills. Chat
+cannot edit another user's personal skill or any public skill, including when
+the caller is an administrator.
+
+No additional `SKILL_CATALOG_WRITES_ENABLED`, `SKILL_CATALOG_URL`, service secret,
+user allowlist or HTTP receipt table is required. Keep the existing startup
+command, including `pnpm openclaw gateway run` on Windows. The runtime saves the
+skill, immutable version, attachments and audit atomically; it does not perform
+schema migrations or fall back to legacy SQL. Read the current skill version
+before editing and supply `expectedVersion` to avoid overwriting a newer edit.

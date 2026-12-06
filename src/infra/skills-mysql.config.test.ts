@@ -5,12 +5,14 @@ const mocks = vi.hoisted(() => ({
   acquireMysqlPool: vi.fn(),
   execute: vi.fn(),
   end: vi.fn(),
+  saveDirect: vi.fn(),
 }));
 
 vi.mock("../config/config.js", () => ({ loadConfig: mocks.loadConfig }));
 vi.mock("./mysql-pool.js", () => ({ acquireMysqlPool: mocks.acquireMysqlPool }));
+vi.mock("./skill-catalog-store.js", () => ({ saveCatalogSkillDirect: mocks.saveDirect }));
 
-import { closePool, getSkillByName } from "./skills-mysql.js";
+import { closePool, getSkillByName, saveSkillToCatalog } from "./skills-mysql.js";
 
 describe("skill library MySQL configuration", () => {
   const configured = {
@@ -57,6 +59,23 @@ describe("skill library MySQL configuration", () => {
       user: "override-user",
       password: "override-password",
       database: "override-db",
+    });
+  });
+
+  it("saves through the same configured skill database without an HTTP connection", async () => {
+    vi.stubEnv("SKILLS_MYSQL_DATABASE", "agentscope_skills");
+    const request = {
+      userId: "42",
+      invocationId: "session:call",
+      input: { name: "test", description: "test", content: "body" },
+    };
+    await saveSkillToCatalog(request);
+    const [forwarded, dependencies] = mocks.saveDirect.mock.calls[0];
+    expect(forwarded).toBe(request);
+    dependencies.pool();
+    expect(mocks.acquireMysqlPool).toHaveBeenCalledWith({
+      ...configured,
+      database: "agentscope_skills",
     });
   });
 });

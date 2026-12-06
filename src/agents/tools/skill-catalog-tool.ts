@@ -1,20 +1,16 @@
 import { Type } from "@sinclair/typebox";
 import { z } from "zod";
-import { catalogSkillInputSchema, saveCatalogSkill } from "../../infra/skill-catalog-client.js";
+import type { CatalogSaveResult } from "../../infra/skill-catalog-client.js";
+import { catalogSkillInputSchema } from "../../infra/skill-catalog-input.js";
+import type { CatalogWriteRequest } from "../../infra/skill-catalog-store.js";
 import { type AnyAgentTool, jsonResult, ToolInputError } from "./common.js";
 
-const schema = Type.Unsafe({
-  ...z.toJSONSchema(catalogSkillInputSchema, { target: "draft-7" }),
-  anyOf: [
-    { required: ["name", "description", "content"] },
-    { required: ["id", "expectedVersion"] },
-    { required: ["name", "expectedVersion"] },
-  ],
-});
+const schema = Type.Unsafe(z.toJSONSchema(catalogSkillInputSchema, { target: "draft-7" }));
 
 export function createCatalogSkillSaveTool(options: {
   trustedUserId: () => number;
   sessionKey: string;
+  save: (request: CatalogWriteRequest) => Promise<CatalogSaveResult>;
   saved: () => void;
 }): AnyAgentTool {
   return {
@@ -24,7 +20,7 @@ export function createCatalogSkillSaveTool(options: {
       "Save a personal skill through the unified catalog. Create with name (stable slug), title (display name), description and content. Before editing, use skill_get and pass id and expectedVersion from that read. Omitted fields stay unchanged. resourceUpdates/scriptUpdates merge by path; resources/scripts replace full collections. Public skills use website draft/publish. Scripts are stored, not executed. Check the returned ID/version in the skill list; a receipt does not prove the business workflow ran. Already loaded skills remain unchanged until the next message.",
     parameters: schema,
     execute: async (toolCallId, input, signal) => {
-      const result = await saveCatalogSkill({
+      const result = await options.save({
         userId: String(options.trustedUserId()),
         invocationId: toolCallId ? JSON.stringify([options.sessionKey, toolCallId]) : "",
         input,
