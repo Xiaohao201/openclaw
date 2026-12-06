@@ -16,6 +16,7 @@ import { loadConfig } from "../config/config.js";
 import { parseFrontmatterBlock } from "../markdown/frontmatter.js";
 import { mkdirPathWithinRoot, readFileWithinRoot, writeFileWithinRoot } from "./fs-safe.js";
 import { acquireMysqlPool } from "./mysql-pool.js";
+import { saveCatalogSkillDirect, type CatalogWriteRequest } from "./skill-catalog-store.js";
 import {
   observeSkillMaterialization,
   type SkillMaterializeTiming,
@@ -134,8 +135,9 @@ function resolveConfig(): MySqlConfig {
   const mysqlCfg = feedSearchConfig?.mysql as Record<string, unknown> | undefined;
   const env = process.env;
   const skillDatabase = env.SKILLS_MYSQL_DATABASE?.trim();
-  if (skillDatabase && !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(skillDatabase))
+  if (skillDatabase && !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(skillDatabase)) {
     throw new Error("Invalid SKILLS_MYSQL_DATABASE");
+  }
 
   // Skills need a writable account; use the unified deployment credentials.
   return {
@@ -163,6 +165,11 @@ function getPool(): mysql.Pool {
   });
 
   return pool;
+}
+
+/** Unified saves reuse the exact connection settings used by the skill readers. */
+export function saveSkillToCatalog(request: CatalogWriteRequest) {
+  return saveCatalogSkillDirect(request, { pool: getPool });
 }
 
 export async function closePool(): Promise<void> {

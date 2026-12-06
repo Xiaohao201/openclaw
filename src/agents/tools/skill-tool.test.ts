@@ -17,6 +17,7 @@ vi.mock("../../infra/skills-mysql.js", async (importActual) => {
     listSkills: vi.fn(),
     materializeSkillsForUser: vi.fn(),
     invalidateSkillsMaterializeCache: vi.fn(),
+    saveSkillToCatalog: vi.fn(),
   };
 });
 
@@ -32,6 +33,7 @@ const listSkills = vi.mocked(skillsMysql.listSkills);
 const materializeSkillsForUser = vi.mocked(skillsMysql.materializeSkillsForUser);
 const invalidateSkillsMaterializeCache = vi.mocked(skillsMysql.invalidateSkillsMaterializeCache);
 const bump = vi.mocked(bumpSkillsSnapshotVersion);
+const saveSkillToCatalog = vi.mocked(skillsMysql.saveSkillToCatalog);
 
 // A guardian session key whose 4th segment is the numeric skills user id.
 const SESSION_KEY = "agent:rabbitmq-1749:rabbitmq:1749:session_abc";
@@ -77,26 +79,27 @@ afterEach(() => {
 });
 
 describe("skill_save", () => {
-  it("uses the unified service with the trusted user and keeps current-turn files unchanged", async () => {
+  it("saves with the existing database and trusted owner without HTTP configuration", async () => {
     vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
-    vi.stubEnv("SKILL_CATALOG_WRITES_ENABLED", "true");
-    vi.stubEnv("SKILL_CATALOG_URL", "https://catalog.example.test/api/internal/skill-catalog-save");
-    vi.stubEnv("SKILL_CATALOG_SERVICE_SECRET", "test-only-catalog-service-secret-32-bytes");
+    vi.stubEnv("SKILL_CATALOG_WRITES_ENABLED", undefined);
+    vi.stubEnv("SKILL_CATALOG_URL", undefined);
+    vi.stubEnv("SKILL_CATALOG_SERVICE_SECRET", undefined);
     const receipt = {
-      ok: true,
+      ok: true as const,
       id: 7,
       version: 2,
       sha256: "a".repeat(64),
-      scope: "personal",
-      published: true,
+      scope: "personal" as const,
+      published: true as const,
       enabled: true,
       replayed: false,
-      action: "updated",
+      action: "updated" as const,
       resourceCount: 0,
       scriptCount: 0,
     };
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(receipt));
     vi.stubGlobal("fetch", fetcher);
+    saveSkillToCatalog.mockResolvedValue(receipt);
     const tool = saveTool();
     const originalSchema = JSON.stringify(tool.parameters);
     const result = parse(
@@ -107,14 +110,13 @@ describe("skill_save", () => {
       }),
     );
     expect(result).toMatchObject({ ok: true, id: 7, version: 2, runtimeVerified: false });
-    const body = fetcher.mock.calls[0][1]?.body;
-    if (typeof body !== "string") {
-      throw new Error("Expected a JSON request body");
-    }
-    expect(JSON.parse(body)).toMatchObject({
-      userId: "1749",
-      input: { id: 7, expectedVersion: 1, description: "Updated" },
-    });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(saveSkillToCatalog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: "1749",
+        input: { id: 7, expectedVersion: 1, description: "Updated" },
+      }),
+    );
     expect(createSkill).not.toHaveBeenCalled();
     expect(updateSkill).not.toHaveBeenCalled();
     expect(materializeSkillsForUser).not.toHaveBeenCalled();
@@ -153,14 +155,20 @@ describe("skill_save", () => {
     expect(skillsMysql.getSkillResourcesForUser).not.toHaveBeenCalled();
   });
 
-  it("reports the unified catalog write boundary without suggesting transient retries", async () => {
+  it("reports a catalog identity error without falling back to legacy writes", async () => {
     vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
     getSkillByName.mockResolvedValue(null);
     createSkill.mockResolvedValue(row());
+    saveSkillToCatalog.mockResolvedValue({
+      ok: false,
+      code: "SKILL_IDENTITY_UNAVAILABLE",
+      message: "Sign in first",
+      retryable: false,
+    });
     try {
       await expect(
         saveTool().execute?.("id", { name: "flow", description: "d", content: "c" }),
-      ).rejects.toThrow("SKILL_WRITE_REQUIRES_CATALOG");
+      ).rejects.toThrow("SKILL_IDENTITY_UNAVAILABLE");
       expect(getSkillByName).not.toHaveBeenCalled();
       expect(createSkill).not.toHaveBeenCalled();
     } finally {

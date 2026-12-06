@@ -1,45 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-
-const file = z
-  .object({
-    path: z.string().min(1).max(240),
-    mediaType: z.enum(["text/markdown", "text/plain", "application/json", "text/html"]),
-    content: z.string().max(1_048_576),
-  })
-  .strict();
-const script = z
-  .object({
-    script_name: z.string().min(1).max(240),
-    script_content: z.string().max(1_048_576),
-    language: z.string().max(100).nullable(),
-  })
-  .strict();
-
-/** The service owns snapshot/path validation; no identity or public-scope fields are accepted. */
-export const catalogSkillInputSchema = z
-  .object({
-    id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
-    expectedVersion: z.number().int().positive().max(2_147_483_647).optional(),
-    name: z
-      .string()
-      .regex(/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/u)
-      .optional(),
-    title: z.string().min(1).max(200).optional(),
-    description: z.string().max(2000).optional(),
-    content: z.string().min(1).max(262_144).optional(),
-    category: z.string().max(64).optional(),
-    references: z.string().max(262_144).optional(),
-    resources: z.array(file).max(64).optional(),
-    resourceUpdates: z.array(file).max(64).optional(),
-    scripts: z.array(script).max(64).optional(),
-    scriptUpdates: z.array(script).max(64).optional(),
-    requiredCapabilities: z
-      .array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/u))
-      .max(32)
-      .optional(),
-  })
-  .strict();
+import { catalogSkillInputSchema } from "./skill-catalog-input.js";
+export { catalogSkillInputSchema } from "./skill-catalog-input.js";
 
 const receiptSchema = z.object({
   ok: z.literal(true),

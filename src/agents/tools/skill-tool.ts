@@ -16,6 +16,7 @@ import {
   listSkills,
   materializeSkillsForUser,
   resolveSkillUserId,
+  saveSkillToCatalog,
   type SkillRow,
   updateSkill,
 } from "../../infra/skills-mysql.js";
@@ -188,6 +189,7 @@ export function createSkillSaveTool(opts?: SkillToolOptions): AnyAgentTool {
     return createCatalogSkillSaveTool({
       trustedUserId: () => resolveTrustedUserId(opts),
       sessionKey: opts?.agentSessionKey ?? opts?.agentId ?? "",
+      save: saveSkillToCatalog,
       saved: () => {
         invalidateSkillsMaterializeCache();
         bumpSkillsSnapshotVersion({ workspaceDir: opts?.workspaceDir, reason: "manual" });
