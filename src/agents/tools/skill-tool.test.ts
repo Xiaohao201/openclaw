@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SkillRow } from "../../infra/skills-mysql.js";
 
 vi.mock("../skills/refresh-state.js", () => ({
@@ -71,7 +71,102 @@ beforeEach(() => {
   vi.mocked(skillsMysql.getSkillResourcesForUser).mockResolvedValue([]);
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
 describe("skill_save", () => {
+  it("uses the unified service with the trusted user and keeps current-turn files unchanged", async () => {
+    vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+    vi.stubEnv("SKILL_CATALOG_WRITES_ENABLED", "true");
+    vi.stubEnv("SKILL_CATALOG_URL", "https://catalog.example.test/api/internal/skill-catalog-save");
+    vi.stubEnv("SKILL_CATALOG_SERVICE_SECRET", "test-only-catalog-service-secret-32-bytes");
+    const receipt = {
+      ok: true,
+      id: 7,
+      version: 2,
+      sha256: "a".repeat(64),
+      scope: "personal",
+      published: true,
+      enabled: true,
+      replayed: false,
+      action: "updated",
+      resourceCount: 0,
+      scriptCount: 0,
+    };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(receipt));
+    vi.stubGlobal("fetch", fetcher);
+    const tool = saveTool();
+    const originalSchema = JSON.stringify(tool.parameters);
+    const result = parse(
+      await tool.execute("trusted-tool-call", {
+        id: 7,
+        expectedVersion: 1,
+        description: "Updated",
+      }),
+    );
+    expect(result).toMatchObject({ ok: true, id: 7, version: 2, runtimeVerified: false });
+    const body = fetcher.mock.calls[0][1]?.body;
+    if (typeof body !== "string") {
+      throw new Error("Expected a JSON request body");
+    }
+    expect(JSON.parse(body)).toMatchObject({
+      userId: "1749",
+      input: { id: 7, expectedVersion: 1, description: "Updated" },
+    });
+    expect(createSkill).not.toHaveBeenCalled();
+    expect(updateSkill).not.toHaveBeenCalled();
+    expect(materializeSkillsForUser).not.toHaveBeenCalled();
+    expect(invalidateSkillsMaterializeCache).toHaveBeenCalledOnce();
+    expect(bump).toHaveBeenCalledOnce();
+    expect(JSON.stringify(tool.parameters)).toBe(originalSchema);
+  });
+
+  it("exposes version and snapshot attachments when reading an editable unified skill", async () => {
+    vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+    const snapshot = {
+      schema: 1 as const,
+      slug: "flow",
+      name: "Flow",
+      description: "d",
+      content: "pinned",
+      references: "",
+      resources: [
+        { path: "templates/report.html", mediaType: "text/html", content: "<h1>Version 2</h1>" },
+      ],
+      scripts: [],
+      requiredCapabilities: [],
+    };
+    getSkillByName.mockResolvedValue(
+      row({ id: 7, current_version: 2, scope: "personal", snapshot }),
+    );
+    const result = parse(
+      await createSkillGetTool({ agentSessionKey: SESSION_KEY }).execute("read", { name: "flow" }),
+    );
+    expect(result).toMatchObject({
+      id: 7,
+      version: 2,
+      scope: "personal",
+      resources: [{ path: "templates/report.html" }],
+    });
+    expect(skillsMysql.getSkillResourcesForUser).not.toHaveBeenCalled();
+  });
+
+  it("reports the unified catalog write boundary without suggesting transient retries", async () => {
+    vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+    getSkillByName.mockResolvedValue(null);
+    createSkill.mockResolvedValue(row());
+    try {
+      await expect(
+        saveTool().execute?.("id", { name: "flow", description: "d", content: "c" }),
+      ).rejects.toThrow("SKILL_WRITE_REQUIRES_CATALOG");
+      expect(getSkillByName).not.toHaveBeenCalled();
+      expect(createSkill).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it.each([true, false])(
     "passes incremental attachments through (existing=%s)",
     async (existing) => {

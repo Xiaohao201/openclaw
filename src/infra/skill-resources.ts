@@ -7,6 +7,7 @@ const MEDIA_TYPES: Record<string, string> = {
   md: "text/markdown",
   txt: "text/plain",
   json: "application/json",
+  html: "text/html",
 };
 
 export function validateResourcePath(value: unknown): string {

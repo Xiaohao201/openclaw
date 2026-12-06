@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { parseLegacyReferences, resourceIndex, validateSkillResources } from "./skill-resources.js";
 
+it("preserves HTML templates as inert resource text", () => {
+  const resource = {
+    path: "templates/report-light.html",
+    mediaType: "text/html",
+    content: "<!doctype html><h1>{{NEW_TOTAL}}</h1><script>fixture()</script>",
+  };
+  expect(validateSkillResources([resource])).toEqual([resource]);
+});
+
 describe("skill resource contract", () => {
   it("keeps nested Unicode paths and sorts deterministically", () => {
     const resources = [
