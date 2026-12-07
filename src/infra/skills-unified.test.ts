@@ -1,7 +1,31 @@
 import { createHash } from "node:crypto";
 import type mysql from "mysql2/promise";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchUnifiedSkills, readUnifiedSnapshot, unifiedSkillsEnabled } from "./skills-unified.js";
+import {
+  fetchUnifiedSkills,
+  readUnifiedSnapshot,
+  readUnifiedSkillResource,
+  unifiedSkillsEnabled,
+} from "./skills-unified.js";
+
+it("reads archived source from the authorized published snapshot without executing or writing", async () => {
+  const { db, execute } = database([row()]);
+  expect(await readUnifiedSkillResource(db, "42", "dynamic-skill", "helper.py")).toEqual({
+    path: "helper.py",
+    mediaType: "text/plain",
+    content: "print('archived')",
+  });
+  expect(await readUnifiedSkillResource(db, "42", "dynamic-skill", "missing.py")).toBeNull();
+  expect(execute.mock.calls.some(([sql]) => /INSERT|UPDATE|DELETE/.test(sql))).toBe(false);
+});
+
+it.each([{ user_id: 99 }, { is_enable: 0 }, { archived_at: new Date() }])(
+  "never exposes scripts of unavailable skills: %j",
+  async (changes) => {
+    const { db } = database([row(11, changes)]);
+    expect(await readUnifiedSkillResource(db, "42", "dynamic-skill", "helper.py")).toBeNull();
+  },
+);
 
 function row(id = 11, changes: Record<string, unknown> = {}) {
   const snapshot_json = JSON.stringify({

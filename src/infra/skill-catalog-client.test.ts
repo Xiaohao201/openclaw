@@ -35,6 +35,30 @@ function envelope(body: RequestInit["body"]) {
 }
 
 describe("unified catalog write client", () => {
+  it("returns the same script-channel guidance without sending invalid resources", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const result = await saveCatalogSkill(
+      {
+        ...request,
+        input: {
+          id: 7,
+          expectedVersion: 1,
+          resourceUpdates: [
+            { path: "scripts/check.py", mediaType: "text/plain", content: "secret script" },
+          ],
+        },
+      },
+      { env, fetch: fetcher },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      code: "SKILL_INVALID",
+      retryable: false,
+      message: expect.stringContaining("scriptUpdates"),
+    });
+    expect(JSON.stringify(result)).not.toContain("secret script");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it("binds the trusted owner and reuses the exact request after a lost response", async () => {
     const fetcher = vi
       .fn<typeof fetch>()
@@ -155,18 +179,16 @@ describe("unified catalog write client", () => {
   });
 
   it("accepts bounded scripts and HTML resources while retaining disabled state", async () => {
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(
-        Response.json({
-          ...receipt,
-          enabled: false,
-          version: 2,
-          action: "updated",
-          resourceCount: 1,
-          scriptCount: 1,
-        }),
-      );
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        ...receipt,
+        enabled: false,
+        version: 2,
+        action: "updated",
+        resourceCount: 1,
+        scriptCount: 1,
+      }),
+    );
     const update = {
       id: 7,
       expectedVersion: 1,

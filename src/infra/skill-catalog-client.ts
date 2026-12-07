@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { catalogSkillInputSchema } from "./skill-catalog-input.js";
+import {
+  CatalogSkillInputError,
+  parseCatalogSkillInput,
+  type CatalogSkillInput,
+} from "./skill-catalog-input.js";
 export { catalogSkillInputSchema } from "./skill-catalog-input.js";
 
 const receiptSchema = z.object({
@@ -46,11 +50,11 @@ export type CatalogSaveResult =
       retryable: boolean;
       message: string;
     };
-const failure = (code: ErrorCode): CatalogSaveResult => ({
+const failure = (code: ErrorCode, message: string = errors[code]): CatalogSaveResult => ({
   ok: false,
   code,
   retryable: code === "SKILL_SAVE_UNCONFIRMED",
-  message: errors[code],
+  message,
 });
 
 function settings(env: NodeJS.ProcessEnv): { url: string; secret: string } | null {
@@ -132,23 +136,19 @@ export async function saveCatalogSkill(
   if (!config) {
     return failure("SKILL_WRITE_REQUIRES_CATALOG");
   }
-  const parsed = catalogSkillInputSchema.safeParse(request.input);
+  let input: CatalogSkillInput;
+  try {
+    input = parseCatalogSkillInput(request.input);
+  } catch (error) {
+    return failure(
+      "SKILL_INVALID",
+      error instanceof CatalogSkillInputError ? error.message : errors.SKILL_INVALID,
+    );
+  }
   if (
-    !parsed.success ||
     !/^[1-9]\d{0,15}$/u.test(request.userId) ||
     !Number.isSafeInteger(Number(request.userId)) ||
     !request.invocationId
-  ) {
-    return failure("SKILL_INVALID");
-  }
-  const input = parsed.data;
-  const updating = input.expectedVersion !== undefined;
-  if (
-    (input.id !== undefined && !updating) ||
-    (updating && input.id === undefined && input.name === undefined) ||
-    (!updating && (!input.name || !input.description?.trim() || !input.content?.trim())) ||
-    (input.resources !== undefined && input.resourceUpdates !== undefined) ||
-    (input.scripts !== undefined && input.scriptUpdates !== undefined)
   ) {
     return failure("SKILL_INVALID");
   }

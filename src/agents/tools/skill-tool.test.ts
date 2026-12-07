@@ -137,7 +137,9 @@ describe("skill_save", () => {
       resources: [
         { path: "templates/report.html", mediaType: "text/html", content: "<h1>Version 2</h1>" },
       ],
-      scripts: [],
+      scripts: [
+        { script_name: "scripts/check.py", script_content: "private-source", language: "python" },
+      ],
       requiredCapabilities: [],
     };
     getSkillByName.mockResolvedValue(
@@ -151,7 +153,9 @@ describe("skill_save", () => {
       version: 2,
       scope: "personal",
       resources: [{ path: "templates/report.html" }],
+      scripts: [{ path: "scripts/check.py", language: "python", bytes: 14 }],
     });
+    expect(JSON.stringify(result)).not.toContain("private-source");
     expect(skillsMysql.getSkillResourcesForUser).not.toHaveBeenCalled();
   });
 
