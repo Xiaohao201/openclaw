@@ -3,7 +3,8 @@ import type mysql from "mysql2/promise";
 import type { CatalogSaveResult } from "./skill-catalog-client.js";
 import {
   buildCatalogSnapshot,
-  catalogSkillInputSchema,
+  CatalogSkillInputError,
+  parseCatalogSkillInput,
   type CatalogSkillInput,
 } from "./skill-catalog-input.js";
 import { readUnifiedSnapshot, type UnifiedSkillSnapshot } from "./skills-unified.js";
@@ -16,7 +17,7 @@ export type CatalogWriteRequest = {
 };
 const messages = {
   SKILL_INVALID:
-    "Invalid skill input. Read the current skill and provide its version before editing.",
+    "Invalid skill save request context. Check the trusted user and invocation identity.",
   SKILL_NOT_AVAILABLE: "The skill is unavailable or is not your personal skill.",
   SKILL_IDENTITY_UNAVAILABLE: "Sign into the website to establish the trusted skill owner mapping.",
   SKILL_EDIT_CONFLICT:
@@ -54,7 +55,9 @@ function build(input: CatalogSkillInput, previous?: UnifiedSkillSnapshot): Unifi
   try {
     return buildCatalogSnapshot(input, previous);
   } catch {
-    return reject("SKILL_INVALID");
+    throw new CatalogSkillInputError(
+      "Invalid skill content or merged attachments. Check text limits, duplicate paths and resource/script path conflicts. Use scriptUpdates for source files; preserve the expectedVersion returned by skill_get.",
+    );
   }
 }
 async function loadVersion(
@@ -164,27 +167,15 @@ export async function saveCatalogSkillDirect(
 ): Promise<CatalogSaveResult> {
   let db: mysql.PoolConnection | undefined;
   try {
-    const parsed = catalogSkillInputSchema.safeParse(request.input);
+    const input = parseCatalogSkillInput(request.input);
     if (
-      !parsed.success ||
       !/^[1-9]\d{0,15}$/u.test(request.userId) ||
       !Number.isSafeInteger(Number(request.userId)) ||
       !request.invocationId
     ) {
       return reject("SKILL_INVALID");
     }
-    const input = parsed.data;
     const updating = input.expectedVersion !== undefined;
-    if (
-      (input.id !== undefined && !updating) ||
-      (updating && input.id === undefined && input.name === undefined) ||
-      (!updating && (!input.name || !input.description?.trim() || !input.content?.trim())) ||
-      (input.resources !== undefined && input.resourceUpdates !== undefined) ||
-      (input.scripts !== undefined && input.scriptUpdates !== undefined) ||
-      Buffer.byteLength(JSON.stringify(input)) > 12_582_912
-    ) {
-      return reject("SKILL_INVALID");
-    }
     const createdSnapshot = updating ? undefined : build(input);
     if (request.signal?.aborted) {
       return reject("SKILL_SAVE_UNCONFIRMED");
@@ -335,15 +326,17 @@ export async function saveCatalogSkillDirect(
     const sqlCode =
       error !== null && typeof error === "object" && "code" in error ? error.code : undefined;
     const code: Code =
-      error instanceof WriteError
-        ? error.code
-        : sqlCode === "ER_NO_SUCH_TABLE" || sqlCode === "ER_BAD_FIELD_ERROR"
-          ? "SKILL_STORAGE_NOT_READY"
-          : "SKILL_SAVE_UNCONFIRMED";
+      error instanceof CatalogSkillInputError
+        ? "SKILL_INVALID"
+        : error instanceof WriteError
+          ? error.code
+          : sqlCode === "ER_NO_SUCH_TABLE" || sqlCode === "ER_BAD_FIELD_ERROR"
+            ? "SKILL_STORAGE_NOT_READY"
+            : "SKILL_SAVE_UNCONFIRMED";
     return {
       ok: false,
       code,
-      message: messages[code],
+      message: error instanceof CatalogSkillInputError ? error.message : messages[code],
       retryable: code === "SKILL_SAVE_UNCONFIRMED",
     };
   } finally {

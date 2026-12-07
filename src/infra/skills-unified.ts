@@ -277,5 +277,14 @@ export async function readUnifiedSkillResource(
 ): Promise<SkillResource | null> {
   const safePath = validateResourcePath(resourcePath);
   const rows = rejectAmbiguousUnifiedSlugs(await fetchUnifiedSkills(db, userId, { slug }));
-  return rows[0]?.snapshot.resources.find((resource) => resource.path === safePath) ?? null;
+  const snapshot = rows[0]?.snapshot;
+  const resource = snapshot?.resources.find((entry) => entry.path === safePath);
+  if (resource) {
+    return resource;
+  }
+  // Source text is read from the same authorized published version, never executed.
+  const script = snapshot?.scripts.find((entry) => entry.script_name === safePath);
+  return script
+    ? { path: script.script_name, mediaType: "text/plain", content: script.script_content }
+    : null;
 }

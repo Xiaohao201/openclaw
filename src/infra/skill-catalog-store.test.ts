@@ -91,6 +91,80 @@ afterEach(() => {
 });
 
 describe("direct versioned skill saves", () => {
+  it("explains that Python files belong in scriptUpdates before opening SQL", async () => {
+    const { pool } = fixture({ row: own });
+    const result = await saveCatalogSkillDirect(
+      {
+        ...request,
+        input: {
+          id: 7,
+          expectedVersion: 1,
+          resourceUpdates: [
+            { path: "scripts/check.py", mediaType: "text/plain", content: "private-script-text" },
+          ],
+        },
+      },
+      { pool },
+    );
+    expect(result).toMatchObject({ ok: false, code: "SKILL_INVALID", retryable: false });
+    if (result.ok) {
+      throw new Error("Expected rejection");
+    }
+    expect(result.message).toContain("resourceUpdates");
+    expect(result.message).toContain("scriptUpdates");
+    expect(result.message).toContain("script_content");
+    expect(result.message).not.toContain("private-script-text");
+    expect(pool).not.toHaveBeenCalled();
+  });
+  it("adds a script to the exact existing skill while preserving all reference files", async () => {
+    const before = { ...snapshot(), resources: [resource] };
+    const script = {
+      script_name: "scripts/check.py",
+      script_content: "print('exact bytes')\r\n",
+      language: "python",
+    };
+    const { db, pool } = fixture({ row: own, snapshot: before });
+    const result = await saveCatalogSkillDirect(
+      { ...request, input: { id: 7, expectedVersion: 1, scriptUpdates: [script] } },
+      { pool },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      id: 7,
+      version: 2,
+      action: "updated",
+      resourceCount: 1,
+      scriptCount: 1,
+    });
+    const values = db.execute.mock.calls.find(([sql]) =>
+      sql.startsWith("INSERT INTO skill_versions"),
+    )?.[1];
+    expect(JSON.parse(String(values?.[2]))).toEqual({ ...before, scripts: [script] });
+    expect(db.execute).toHaveBeenCalledWith(expect.stringContaining("INSERT INTO skill_scripts"), [
+      7,
+      script.script_name,
+      script.script_content,
+      "python",
+    ]);
+    expect(
+      db.execute.mock.calls.some(([sql]) =>
+        /INSERT INTO skills |DELETE|INSERT INTO skill_resources/.test(sql),
+      ),
+    ).toBe(false);
+  });
+  it("gives a version-specific instruction only when expectedVersion is missing", async () => {
+    const { pool } = fixture();
+    const result = await saveCatalogSkillDirect(
+      { ...request, input: { id: 7, content: "edit" } },
+      { pool },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      code: "SKILL_INVALID",
+      message: expect.stringContaining("expectedVersion"),
+    });
+    expect(pool).not.toHaveBeenCalled();
+  });
   it("uses the existing database without HTTP settings or a new receipt table", async () => {
     for (const key of [
       "SKILL_CATALOG_WRITES_ENABLED",
