@@ -4,6 +4,7 @@ import {
   isNodeVersionManagerRuntime,
   resolveLinuxSystemCaBundle,
 } from "../bootstrap/node-extra-ca-certs.js";
+import { resolveGatewayMemoryNodeOptions } from "../bootstrap/node-memory-options.js";
 import { resolveNodeStartupTlsEnvironment } from "../bootstrap/node-startup-env.js";
 import { normalizeOptionalString } from "../shared/string-coerce.js";
 import { VERSION } from "../version.js";
@@ -272,6 +273,7 @@ export function buildServiceEnvironment(params: {
   const systemdUnit = `${resolveGatewaySystemdServiceName(profile)}.service`;
   return {
     ...buildCommonServiceEnvironment(env, sharedEnv),
+    NODE_OPTIONS: resolveGatewayMemoryNodeOptions(env.NODE_OPTIONS),
     OPENCLAW_PROFILE: profile,
     OPENCLAW_GATEWAY_PORT: String(port),
     OPENCLAW_LAUNCHD_LABEL: resolvedLaunchdLabel,

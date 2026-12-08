@@ -274,6 +274,22 @@ describe("buildMinimalServicePath", () => {
 });
 
 describe("buildServiceEnvironment", () => {
+  it.each(["win32", "linux", "darwin"] as const)(
+    "persists a 16 GiB heap for the installed gateway on %s",
+    (platform) => {
+      const env = buildServiceEnvironment({ env: {}, port: 18789, platform });
+      expect(env.NODE_OPTIONS).toBe("--max-old-space-size=16384");
+    },
+  );
+
+  it("preserves explicit heap settings without persisting unrelated Node options", () => {
+    const env = buildServiceEnvironment({
+      env: { NODE_OPTIONS: "--require=./dev-hook.cjs --max-old-space-size=6144" },
+      port: 18789,
+    });
+    expect(env.NODE_OPTIONS).toBe("--max-old-space-size=6144");
+  });
+
   it("sets minimal PATH and gateway vars", () => {
     const env = buildServiceEnvironment({
       env: { HOME: "/home/user" },
