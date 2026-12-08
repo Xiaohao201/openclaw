@@ -1,5 +1,11 @@
+import {
+  DEFAULT_GATEWAY_HEAP_LIMIT_ARG,
+  extractNodeHeapLimitArgs,
+} from "./bootstrap/node-memory-options.js";
 import { resolveNodeStartupTlsEnvironment } from "./bootstrap/node-startup-env.js";
+import { getCommandPathWithRootOptions } from "./cli/argv.js";
 import { shouldSkipRespawnForArgv } from "./cli/respawn-policy.js";
+import { isBunRuntime } from "./daemon/runtime-binary.js";
 import { isTruthyEnvValue } from "./infra/env.js";
 
 export const EXPERIMENTAL_WARNING_FLAG = "--disable-warning=ExperimentalWarning";
@@ -42,6 +48,18 @@ export function buildCliRespawnPlan(
   const childEnv: NodeJS.ProcessEnv = { ...env };
   const childExecArgv = [...execArgv];
   let needsRespawn = false;
+
+  const [primary, secondary] = getCommandPathWithRootOptions(argv, 2);
+  if (
+    primary === "gateway" &&
+    (secondary === undefined || secondary === "run") &&
+    !isBunRuntime(execPath) &&
+    extractNodeHeapLimitArgs(env.NODE_OPTIONS, execArgv).length === 0
+  ) {
+    // V8 reads heap limits at process startup, before the gateway can load its config.
+    childExecArgv.push(DEFAULT_GATEWAY_HEAP_LIMIT_ARG);
+    needsRespawn = true;
+  }
 
   const autoNodeExtraCaCerts =
     params.autoNodeExtraCaCerts ??

@@ -114,6 +114,8 @@ Docs: https://docs.openclaw.ai
 
 - Qwen/sessions: recognize input-length range errors as context overflow so long conversations use bounded automatic compaction and retry instead of reporting a schema error.
 
+- Gateway/memory: default foreground gateway runs and newly installed services to a 16 GiB Node.js old-space limit, while honoring explicit heap limits and keeping development-only Node options out of service configuration.
+
 ## 2026.4.15
 
 ### Changes

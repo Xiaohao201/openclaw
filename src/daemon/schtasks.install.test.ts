@@ -4,6 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installScheduledTask, readScheduledTaskCommand } from "./schtasks.js";
+import { buildServiceEnvironment } from "./service-env.js";
 
 const schtasksCalls: string[][] = [];
 const schtasksResponses: { code: number; stdout: string; stderr: string }[] = [];
@@ -35,6 +36,32 @@ describe("installScheduledTask", () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   }
+
+  it.each([
+    [undefined, "--max-old-space-size=16384"],
+    ["--require=./dev-hook.cjs --max-old-space-size=6144", "--max-old-space-size=6144"],
+  ])(
+    "persists gateway memory settings in the Windows startup script: %s",
+    async (input, expected) => {
+      await withUserProfileDir(async (_tmpDir, env) => {
+        const { scriptPath } = await installScheduledTask({
+          env,
+          stdout: new PassThrough(),
+          programArguments: ["node", "gateway.js"],
+          environment: buildServiceEnvironment({
+            env: { ...env, NODE_OPTIONS: input },
+            port: 18789,
+            platform: "win32",
+          }),
+        });
+        const script = await fs.readFile(scriptPath, "utf8");
+        expect(script).toContain(`set "NODE_OPTIONS=${expected}"`);
+        expect(script).not.toContain("dev-hook.cjs");
+        const parsed = await readScheduledTaskCommand(env);
+        expect(parsed?.environment?.NODE_OPTIONS).toBe(expected);
+      });
+    },
+  );
 
   it("writes quoted set assignments and escapes metacharacters", async () => {
     await withUserProfileDir(async (_tmpDir, env) => {
