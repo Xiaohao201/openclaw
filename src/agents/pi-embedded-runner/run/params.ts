@@ -103,6 +103,8 @@ export type RunEmbeddedPiAgentParams = {
   bashElevated?: ExecElevatedDefaults;
   timeoutMs: number;
   runId: string;
+  /** The caller owns settlement across model fallback and compaction retries. */
+  lifecycleTerminalOwner?: "subscription" | "caller";
   abortSignal?: AbortSignal;
   replyOperation?: ReplyOperation;
   shouldEmitToolResult?: () => boolean;

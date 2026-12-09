@@ -351,6 +351,7 @@ export function runAgentAttempt(params: {
   }
 
   return runEmbeddedPiAgent({
+    lifecycleTerminalOwner: "caller",
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     agentId: params.sessionAgentId,

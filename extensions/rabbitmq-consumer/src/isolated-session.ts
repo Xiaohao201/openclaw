@@ -13,6 +13,7 @@ export type IsolatedSession = {
   sessionFile: string;
   checkpointFile: string;
   storePath: string;
+  originalRequest?: string;
 };
 
 async function copyRegularFile(source: string, target: string): Promise<void> {
@@ -30,6 +31,7 @@ export async function prepareIsolatedSession(params: {
   userId: string;
   agentId: string;
   request: string;
+  originalRequest?: string;
   sessions: PluginRuntime["agent"]["session"];
   config?: OpenClawConfig;
   signal?: AbortSignal;
@@ -106,13 +108,21 @@ export async function prepareIsolatedSession(params: {
         await fs.writeFile(checkpointFile, "", { flag: "wx", mode: 0o600 });
       }
       const { appendRecoveryContext } = await import("./isolated-session.runtime.js");
-      appendRecoveryContext(checkpointFile, params.request);
+      appendRecoveryContext(checkpointFile, params.request, params.originalRequest);
       params.signal?.throwIfAborted();
       const entry = { sessionId, sessionFile, updatedAt: Date.now() };
       store[sessionKey] = entry;
       // Publish recovery BEFORE launching the model, so Stop never needs to read a live file.
       store[conversationKey] = { ...entry, sessionFile: checkpointFile };
-      return { conversationKey, sessionKey, sessionId, sessionFile, checkpointFile, storePath };
+      return {
+        conversationKey,
+        sessionKey,
+        sessionId,
+        sessionFile,
+        checkpointFile,
+        storePath,
+        originalRequest: params.originalRequest,
+      };
     },
     { skipMaintenance: true },
   );
@@ -142,6 +152,10 @@ export async function commitIsolatedSession(
           return false;
         }
         const completed = execution.sessionFile.replace(/\.jsonl$/u, ".completed.jsonl");
+        if (execution.originalRequest) {
+          const { appendOriginalInput } = await import("./isolated-session.runtime.js");
+          appendOriginalInput(execution.sessionFile, execution.originalRequest);
+        }
         await copyRegularFile(execution.sessionFile, completed);
         if (signal?.aborted) {
           return false;

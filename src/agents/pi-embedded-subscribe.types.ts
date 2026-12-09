@@ -12,6 +12,8 @@ export type { BlockReplyChunking, ToolResultFormat } from "./pi-embedded-subscri
 export type SubscribeEmbeddedPiSessionParams = {
   session: AgentSession;
   runId: string;
+  /** A caller spanning compaction/retries emits the final lifecycle event itself. */
+  lifecycleTerminalOwner?: "subscription" | "caller";
   initialReplayState?: EmbeddedRunReplayState;
   hookRunner?: HookRunner;
   verboseLevel?: VerboseLevel;

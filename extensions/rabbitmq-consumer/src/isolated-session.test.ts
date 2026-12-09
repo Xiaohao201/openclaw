@@ -30,16 +30,51 @@ async function fixture() {
     resolveStorePath: () => path.join(root, "sessions.json"),
     resolveSessionFilePath: (_id: string, entry: { sessionFile: string }) => entry.sessionFile,
   } as unknown as PluginRuntime["agent"]["session"];
-  return (id: number, signal?: AbortSignal) =>
+  return (id: number, signal?: AbortSignal, originalRequest?: string) =>
     prepareIsolatedSession({
       history: { id, userId: "42", sessionId: "s1" },
       userId: "42",
       agentId: "rabbitmq-42",
       sessions,
       request: "Generate the weekly report",
+      originalRequest,
       signal,
     });
 }
+
+it("retains full inbound evidence in history without exposing it in recovery context", async () => {
+  const prepare = await fixture();
+  const original = "Complete original attachment evidence".repeat(2000);
+  const first = await prepare(1, undefined, original);
+  const recovery = await fs.readFile(first.checkpointFile, "utf8");
+  expect(recovery).toContain(original);
+  expect(
+    JSON.stringify(SessionManager.open(first.checkpointFile).buildSessionContext().messages),
+  ).not.toContain(original);
+  const next = await prepare(2);
+  expect(await fs.readFile(next.sessionFile, "utf8")).toContain(original);
+  expect(
+    JSON.stringify(SessionManager.open(next.sessionFile).buildSessionContext().messages),
+  ).not.toContain(original);
+});
+
+it("preserves full original input in a committed transcript without rewriting its prefix", async () => {
+  const prepare = await fixture();
+  const original = "Unabridged evidence".repeat(2000);
+  const first = await prepare(1, undefined, original);
+  const { appendRecoveryContext } = await import("./isolated-session.runtime.js");
+  appendRecoveryContext(first.sessionFile, "Bounded file reference");
+  const prefix = await fs.readFile(first.sessionFile, "utf8");
+  expect(await commitIsolatedSession(first)).toBe(true);
+  const saved = await fs.readFile(state.store[first.conversationKey].sessionFile!, "utf8");
+  expect(saved.startsWith(prefix)).toBe(true);
+  expect(saved).toContain(original);
+  const next = await prepare(2);
+  expect(await fs.readFile(next.sessionFile, "utf8")).toBe(saved);
+  expect(
+    JSON.stringify(SessionManager.open(next.sessionFile).buildSessionContext().messages),
+  ).not.toContain(original);
+});
 
 it("starts a new lane from an immutable recovery checkpoint while the old transcript stays locked", async () => {
   const prepare = await fixture();

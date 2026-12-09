@@ -169,6 +169,7 @@ import {
 } from "../system-prompt.js";
 import { dropThinkingBlocks } from "../thinking.js";
 import { collectAllowedToolNames } from "../tool-name-allowlist.js";
+import { createToolResultProjector } from "../tool-result-archive.js";
 import {
   installContextEngineLoopHook,
   installToolResultContextGuard,
@@ -1093,6 +1094,7 @@ export async function runEmbeddedAttempt(
         throw new Error("Embedded agent session missing");
       }
       const activeSession = session;
+      const projectToolResults = createToolResultProjector(effectiveWorkspace);
       let prePromptMessageCount = activeSession.messages.length;
       abortSessionForYield = () => {
         yieldAbortSettled = Promise.resolve(activeSession.abort());
@@ -1103,6 +1105,7 @@ export async function runEmbeddedAttempt(
       if (params.contextEngine?.info?.ownsCompaction !== true) {
         removeToolResultContextGuard = installToolResultContextGuard({
           agent: activeSession.agent,
+          projectMessages: projectToolResults,
           contextWindowTokens: Math.max(
             1,
             Math.floor(
@@ -1637,6 +1640,7 @@ export async function runEmbeddedAttempt(
         buildEmbeddedSubscriptionParams({
           session: activeSession,
           runId: params.runId,
+          lifecycleTerminalOwner: params.lifecycleTerminalOwner,
           initialReplayState: params.initialReplayState,
           hookRunner: getGlobalHookRunner() ?? undefined,
           verboseLevel: params.verboseLevel,
@@ -2067,7 +2071,7 @@ export async function runEmbeddedAttempt(
                   effectiveReserveTokens: reserveTokens,
                 }
               : shouldPreemptivelyCompactBeforePrompt({
-                  messages: activeSession.messages,
+                  messages: await projectToolResults(activeSession.messages),
                   systemPrompt: systemPromptText,
                   prompt: effectivePrompt,
                   contextTokenBudget,

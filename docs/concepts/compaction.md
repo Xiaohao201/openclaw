@@ -36,6 +36,12 @@ number of tokens`, `input token count exceeds the maximum number of input
 tokens`, `input is too long for the model`, and `ollama error: context length
 exceeded`.
 
+Before submitting a prompt, the built-in runner checks its estimated size against
+the smaller of 85% of the configured context budget and that budget minus the
+output reserve. Large windows therefore leave proportional room for new inputs.
+Gateway agent commands remain active throughout compaction and retries; a failed
+model attempt does not settle the command before recovery has finished.
+
 <Info>
 Before compacting, OpenClaw automatically reminds the agent to save important
 notes to [memory](/concepts/memory) files. This prevents context loss.

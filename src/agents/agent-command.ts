@@ -928,11 +928,14 @@ async function agentCommandInternal(
             runId,
             stream: "lifecycle",
             data: {
-              phase: "end",
+              phase: result.meta.error ? "error" : "end",
               startedAt,
               endedAt: Date.now(),
               aborted: result.meta.aborted ?? false,
               stopReason,
+              ...(result.meta.error ? { error: result.meta.error.message } : {}),
+              ...(result.meta.livenessState ? { livenessState: result.meta.livenessState } : {}),
+              ...(result.meta.replayInvalid ? { replayInvalid: true } : {}),
             },
           });
         }
