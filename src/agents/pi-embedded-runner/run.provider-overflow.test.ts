@@ -37,7 +37,10 @@ describe("provider-owned overflow recovery", () => {
         .mockResolvedValueOnce(makeAttemptResult());
       mockedCompactDirect.mockResolvedValueOnce(makeCompactionSuccess({ summary: "Summary" }));
 
-      const result = await runEmbeddedPiAgent(overflowBaseRunParams);
+      const result = await runEmbeddedPiAgent({
+        ...overflowBaseRunParams,
+        lifecycleTerminalOwner: "caller",
+      });
 
       expect(mockedCompactDirect).toHaveBeenCalledTimes(1);
       expect(mockedMatchesProviderContextOverflow).toHaveBeenCalledWith(
@@ -61,6 +64,7 @@ describe("provider-owned overflow recovery", () => {
           sessionId: overflowBaseRunParams.sessionId,
           sessionFile: overflowBaseRunParams.sessionFile,
           prompt: overflowBaseRunParams.prompt,
+          lifecycleTerminalOwner: "caller",
         }),
       );
       expect(result.meta.error).toBeUndefined();

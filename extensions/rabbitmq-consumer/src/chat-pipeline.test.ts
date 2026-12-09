@@ -42,7 +42,7 @@ const withoutCitation = (message: string): string =>
   message.startsWith(CITATION_DIRECTIVE) ? message.slice(CITATION_DIRECTIVE.length) : message;
 const SESSION_KEY = `agent:rabbitmq-${USER_ID}:rabbitmq:${USER_ID}:${SESSION_ID}:turn:1`;
 const snapshotMocks = vi.hoisted(() => ({
-  prepare: vi.fn(async () => ({ sessionFile: "snapshot.jsonl" })),
+  prepare: vi.fn(async (_params: { request: string }) => ({ sessionFile: "snapshot.jsonl" })),
   commit: vi.fn(async () => true),
 }));
 vi.mock("./isolated-session.js", () => ({
@@ -188,6 +188,30 @@ describe("processChatMessage", () => {
     expect(result).toMatch(/^Error:/);
     expect(run).not.toHaveBeenCalled();
     expect(creditMocks.open).toHaveBeenCalledWith(USER_ID, "chat:1", logger, undefined);
+  });
+
+  it("keeps full attachment input while bounding both execution and recovery prompts", async () => {
+    const message =
+      "分析附件\n\n以下是用户提供的附件内容，请结合附件作答：\n\n【附件 1：data.xlsx】\n" +
+      "| record | detail |\n".repeat(10000);
+    const chat = { ...createChatMessage(), message, hasAttachment: true };
+    const { historyManager } = createHistoryManagerMock();
+    let sent = "";
+    const runtime = createRuntimeMock({
+      workspaceDir,
+      onRun: () => {},
+      onRunArgs: (args) => {
+        sent = args.message;
+      },
+      sessionMessages: [{ role: "assistant", content: "完成" }],
+    });
+    await processChatMessage(chat, historyManager, mercureConfig, runtime, logger);
+    expect(chat.message).toBe(message);
+    expect(sent.length).toBeLessThan(12000);
+    expect(sent).toContain("[附件索引]");
+    const recovery = snapshotMocks.prepare.mock.calls.at(-1)?.[0] as unknown as { request: string };
+    expect(recovery.request).toContain("[附件索引]");
+    expect(recovery.request.length).toBeLessThan(6000);
   });
 
   it("settles reserved credits only after the model reaches a terminal state", async () => {

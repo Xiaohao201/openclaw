@@ -65,7 +65,12 @@ export function shouldPreemptivelyCompactBeforePrompt(params: {
     requestedReserveTokens,
     Math.max(0, contextTokenBudget - minPromptBudget),
   );
-  const promptBudgetBeforeReserve = Math.max(1, contextTokenBudget - effectiveReserveTokens);
+  // Large windows need proportional room for newly read files and tool continuations,
+  // not only the fixed output reserve. Preserve the existing small-model floor.
+  const promptBudgetBeforeReserve = Math.max(
+    1,
+    Math.min(contextTokenBudget - effectiveReserveTokens, Math.floor(contextTokenBudget * 0.85)),
+  );
   const overflowTokens = Math.max(0, estimatedPromptTokens - promptBudgetBeforeReserve);
   const toolResultPotential = estimateToolResultReductionPotential({
     messages: params.messages,

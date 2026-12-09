@@ -104,6 +104,10 @@ export function handleAgentEnd(ctx: EmbeddedPiSubscribeContext): void | Promise<
   }
 
   const emitLifecycleTerminal = () => {
+    // agent_end ends one Pi attempt; compaction and fallback can still be running.
+    if (ctx.params.lifecycleTerminalOwner === "caller") {
+      return;
+    }
     if (isError) {
       emitAgentEvent({
         runId: ctx.params.runId,

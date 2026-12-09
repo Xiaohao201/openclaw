@@ -295,6 +295,7 @@ export function installContextEngineLoopHook(params: {
 export function installToolResultContextGuard(params: {
   agent: GuardableAgent;
   contextWindowTokens: number;
+  projectMessages?: (messages: AgentMessage[]) => Promise<AgentMessage[]>;
 }): () => void {
   const contextWindowTokens = Math.max(1, Math.floor(params.contextWindowTokens));
   const maxContextChars = Math.max(
@@ -318,7 +319,10 @@ export function installToolResultContextGuard(params: {
       ? await originalTransformContext.call(mutableAgent, messages, signal)
       : messages;
 
-    const sourceMessages = Array.isArray(transformed) ? transformed : messages;
+    const originalMessages = Array.isArray(transformed) ? transformed : messages;
+    const sourceMessages = params.projectMessages
+      ? await params.projectMessages(originalMessages)
+      : originalMessages;
     const contextMessages = toolResultsNeedTruncation({
       messages: sourceMessages,
       maxSingleToolResultChars,

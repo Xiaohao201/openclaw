@@ -29,6 +29,16 @@ function makeToolResultMessage(...texts: string[]): AgentMessage {
 }
 
 describe("preemptive-compaction", () => {
+  it("leaves proportional headroom on million-token models", () => {
+    const result = shouldPreemptivelyCompactBeforePrompt({
+      messages: [],
+      systemPrompt: "sys",
+      prompt: "hello",
+      contextTokenBudget: 1_000_000,
+      reserveTokens: 20_000,
+    });
+    expect(result.promptBudgetBeforeReserve).toBe(850_000);
+  });
   const verboseHistory =
     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(40);
   const verboseSystem =

@@ -151,6 +151,20 @@ What persists across messages depends on the mechanism:
 - **Compaction** persists a summary into the transcript and keeps recent messages intact.
 - **Pruning** removes old tool results from the _in-memory_ prompt for a run, but does not rewrite the transcript.
 
+With the built-in context guard, tool text over 16,000 characters is saved under
+`.openclaw/context/tool-results/` in the agent workspace. Model requests receive a bounded
+excerpt and a content-addressed file reference. The projection leaves the original
+messages unchanged and keeps references stable across subsequent tool rounds.
+The agent can read selected lines or compute aggregates from the saved text.
+Context engines that own compaction retain control of their own request assembly.
+
+The RabbitMQ plugin also archives large inline attachment bodies under
+`.openclaw/context/attachments/`. It keeps original uploads and raw inbound
+messages, while sending a bounded overview and an index of extracted text files
+to the model. Original messages remain in transcript custom records, which are
+excluded from model context; recovery checkpoints use the same file references.
+These context archives are internal workspace files, not shareable deliverables.
+
 Docs: [Session](/concepts/session), [Compaction](/concepts/compaction), [Session pruning](/concepts/session-pruning).
 
 By default, OpenClaw uses the built-in `legacy` context engine for assembly and

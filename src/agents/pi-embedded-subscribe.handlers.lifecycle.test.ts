@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { createInlineCodeState } from "../markdown/code-spans.js";
 import { handleAgentEnd } from "./pi-embedded-subscribe.handlers.lifecycle.js";
 import type { EmbeddedPiSubscribeContext } from "./pi-embedded-subscribe.handlers.types.js";
@@ -57,6 +58,24 @@ async function handleAgentEndAndReadWarnMeta(ctx: EmbeddedPiSubscribeContext) {
 }
 
 describe("handleAgentEnd", () => {
+  it.each(["error", "stop"])(
+    "leaves %s settlement to the owner across recovery",
+    async (stopReason) => {
+      const onAgentEvent = vi.fn();
+      const ctx = createContext(
+        { role: "assistant", stopReason, content: [], errorMessage: "context length exceeded" },
+        { onAgentEvent },
+      );
+      ctx.params.lifecycleTerminalOwner = "caller";
+      const emit = vi.mocked(emitAgentEvent);
+      emit.mockClear();
+      await handleAgentEnd(ctx);
+      expect(emit).not.toHaveBeenCalled();
+      expect(onAgentEvent).not.toHaveBeenCalled();
+      expect(ctx.maybeResolveCompactionWait).toHaveBeenCalled();
+    },
+  );
+
   it("logs the resolved error message when run ends with assistant error", async () => {
     const onAgentEvent = vi.fn();
     const ctx = createContext(

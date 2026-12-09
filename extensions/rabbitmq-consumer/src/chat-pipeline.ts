@@ -12,6 +12,7 @@ import {
 } from "../api.js";
 import { registerActiveExecution } from "./active-execution.js";
 import { ArtifactLinks } from "./artifact-links.js";
+import { prepareAttachmentContext } from "./attachment-context.js";
 import { buildAttachmentDataPolicy } from "./attachment-data-policy.js";
 import { materializeAttachments } from "./attachment-materializer.js";
 import { inferBuiltinSkillName, validateBuiltinSkillSelection } from "./builtin-skill-routing.js";
@@ -940,9 +941,12 @@ export async function processChatMessage(
     // are simply dropped. Failure degrades to an ordinary turn (no skills).
     let selectedSkills: ResolvedSkill[] = [];
     if (chatMsg.skillRefs !== undefined) {
-      if (!unifiedSkills || chatMsg.skillIds?.length || chatMsg.builtinSkillName)
+      if (!unifiedSkills || chatMsg.skillIds?.length || chatMsg.builtinSkillName) {
         throw new Error("SKILL_SELECTION_CONFLICT");
-      if (chatMsg.skillRefs.length && !skillLookup) throw new Error("SKILL_CATALOG_UNAVAILABLE");
+      }
+      if (chatMsg.skillRefs.length && !skillLookup) {
+        throw new Error("SKILL_CATALOG_UNAVAILABLE");
+      }
       selectedSkills = chatMsg.skillRefs.length
         ? await skillLookup!.resolveVersions(chatMsg.skillRefs, userId, options?.abortSignal)
         : [];
@@ -1426,7 +1430,7 @@ export async function processChatMessage(
 
       const attachmentDirective =
         chatMsg.hasAttachment && !pendingReport
-          ? "[analyze-attachment] 用户本轮上传了附件，正文里已包含附件内容。" +
+          ? "[analyze-attachment] 用户本轮上传了附件，正文里包含附件内容、概览或文件索引。" +
             buildAttachmentDataPolicy(intentText) +
             largeSheetDirective +
             originalDocumentDirective +
@@ -1454,12 +1458,19 @@ export async function processChatMessage(
       // while the model retains the earlier task. Runtime policy still enforces
       // provider, agent, owner, sandbox and subagent restrictions on every run.
 
-      // Continue in this history row's full snapshot before the agent appends.
+      const modelContext = await prepareAttachmentContext({
+        message: userMessage,
+        hasAttachment: chatMsg.hasAttachment === true,
+        workspaceDir: workspace,
+      });
+      // The database and immutable evidence archive retain the full input. Recovery
+      // uses the same bounded references so a stopped turn cannot re-inflate history.
       const execution = await prepareIsolatedSession({
         history: record,
         userId,
         agentId,
-        request: userMessage,
+        request: modelContext.message,
+        originalRequest: modelContext.archivePath ? userMessage : undefined,
         signal: options?.abortSignal,
         config: attachmentConfig ?? undefined,
         sessions: runtime.agent.session,
@@ -1478,11 +1489,11 @@ export async function processChatMessage(
       // Open accounting after the copy so inherited messages stay in past turns.
       usageContext = { sessionKey, agentId, sinceMs: Date.now() };
 
-      let turnSkillContext = { message: userMessage, skillContext };
+      let turnSkillContext = { message: modelContext.message, skillContext };
       if (skillContext || userMessage.includes("<enterprise-default-skill>")) {
         try {
           turnSkillContext = deduplicateSkillContext(
-            userMessage,
+            modelContext.message,
             skillContext,
             await readActiveSkillHistory(sessionFile),
           );

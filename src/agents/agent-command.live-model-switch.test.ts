@@ -384,6 +384,36 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     expect(lifecycleErrorCalls.length).toBeGreaterThanOrEqual(1);
   });
 
+  it("emits an error rather than success when compaction recovery is exhausted", async () => {
+    const failure = {
+      ...makeSuccessResult("openai", "gpt-5.4"),
+      meta: {
+        ...makeSuccessResult("openai", "gpt-5.4").meta,
+        error: { kind: "context_overflow", message: "Context recovery exhausted" },
+        livenessState: "blocked",
+      },
+    };
+    state.runAgentAttemptMock.mockResolvedValue(failure);
+    const agentCommand = await getAgentCommand();
+    await agentCommand({ message: "hello", to: "+1234567890", senderIsOwner: true });
+    const terminals = state.emitAgentEventMock.mock.calls
+      .map((call) => call[0])
+      .filter(
+        (event) =>
+          event.stream === "lifecycle" &&
+          (event.data.phase === "end" || event.data.phase === "error"),
+      );
+    expect(terminals).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          phase: "error",
+          error: "Context recovery exhausted",
+          livenessState: "blocked",
+        }),
+      }),
+    ]);
+  });
+
   it("resets lifecycleEnded flag between retry iterations", async () => {
     let invocation = 0;
     state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {

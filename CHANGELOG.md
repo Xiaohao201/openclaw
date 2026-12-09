@@ -116,6 +116,8 @@ Docs: https://docs.openclaw.ai
 
 - Gateway/memory: default foreground gateway runs and newly installed services to a 16 GiB Node.js old-space limit, while honoring explicit heap limits and keeping development-only Node options out of service configuration.
 
+- Context/recovery: preserve large attachment inputs and tool output in local files, send bounded excerpts and stable references to the model, compact earlier on large context windows, and keep Gateway agent executions active until compaction and retry actually settle.
+
 ## 2026.4.15
 
 ### Changes
