@@ -10,8 +10,10 @@ import {
 } from "../../infra/aliyun-oss.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { detectMime } from "../../media/mime.js";
 import { type AnyAgentTool, jsonResult, readStringParam, ToolInputError } from "./common.js";
 import { assertDocxPackage } from "./docx-validation.js";
+import { imageRequirementsSchema, reviewImageOutput } from "./image-output-review.js";
 
 const log = createSubsystemLogger("file-share-tool");
 
@@ -21,6 +23,7 @@ type FileShareToolDeps = {
     config: AliyunOssConfig;
     localPath: string;
     displayName: string;
+    buffer?: Buffer;
   }) => Promise<OssUploadResult>;
 };
 
@@ -29,6 +32,7 @@ type FileShareToolOptions = {
   workspaceDir?: string;
   /** Trusted session key, used for audit logging only (never model args). */
   agentSessionKey?: string;
+  imageReviewer?: AnyAgentTool | null;
   /** Test seam; production callers omit this. */
   deps?: FileShareToolDeps;
 };
@@ -39,6 +43,7 @@ const defaultDeps: FileShareToolDeps = {
 };
 
 const FileShareToolSchema = Type.Object({
+  imageRequirements: imageRequirementsSchema,
   path: Type.String({
     description:
       "Path of the file to share, inside the agent workspace (relative to the workspace root, or absolute within it).",
@@ -149,7 +154,7 @@ export function createFileShareTool(opts?: FileShareToolOptions): AnyAgentTool |
     description:
       "Upload a file from the agent workspace to cloud storage and get a permanent public download URL for the user. Use this whenever the user asks to download or receive a generated file (report, spreadsheet, slides). This uploads existing bytes; filename does not convert formats. A .docx must be a real Office Open XML ZIP document, generated with an available document library, not renamed HTML/text. Reply with the returned URL — never tell the user a file was saved to a local path or desktop.",
     parameters: FileShareToolSchema,
-    execute: async (_toolCallId, args) => {
+    execute: async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
       const requestedPath = readStringParam(params, "path", { required: true });
       const requestedName = readStringParam(params, "filename");
@@ -182,11 +187,48 @@ export function createFileShareTool(opts?: FileShareToolOptions): AnyAgentTool |
         await assertDocxPackage(filePath);
       }
 
+      const requirements = readStringParam(params, "imageRequirements", { allowEmpty: true });
+      let verifiedBuffer: Buffer | undefined;
+      let imageReview: Awaited<ReturnType<typeof reviewImageOutput>> | undefined;
+      if (requirements !== undefined) {
+        verifiedBuffer = await fs.readFile(filePath);
+        if (verifiedBuffer.byteLength > maxBytes) {
+          throw new ToolInputError(`file too large (max ${config.maxFileSizeMb}MB)`);
+        }
+        const mimeType = await detectMime({ buffer: verifiedBuffer });
+        const hasImageExtension = [
+          "png",
+          "jpg",
+          "jpeg",
+          "webp",
+          "gif",
+          "bmp",
+          "svg",
+          "heic",
+          "heif",
+          "avif",
+        ].includes(extension);
+        if (hasImageExtension || mimeType?.startsWith("image/")) {
+          if (!mimeType?.startsWith("image/")) {
+            throw new ToolInputError("图片核验失败：文件不是可识别的图片，尚未交付。");
+          }
+          imageReview = await reviewImageOutput({
+            buffer: verifiedBuffer,
+            mimeType,
+            requirements,
+            reviewer: opts?.imageReviewer,
+            signal,
+          });
+        }
+      }
+      signal?.throwIfAborted();
+
       try {
         const result = await deps.uploadFile({
           config,
           localPath: filePath,
           displayName,
+          ...(verifiedBuffer ? { buffer: verifiedBuffer } : {}),
         });
         log.info(
           `file_share: uploaded ${path.basename(filePath)} (${result.size} bytes) ` +
@@ -197,6 +239,7 @@ export function createFileShareTool(opts?: FileShareToolOptions): AnyAgentTool |
           url: result.url,
           filename: displayName,
           size: result.size,
+          ...(imageReview ? { imageReview } : {}),
           note: "Permanent public download link. Share this URL with the user.",
         });
       } catch (err) {

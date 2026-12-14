@@ -159,6 +159,7 @@ export function createOpenClawTools(
       })
     : null;
   const imageGenerateTool = createImageGenerateTool({
+    imageReviewer: imageTool,
     config: options?.config,
     agentDir: options?.agentDir,
     workspaceDir,
@@ -277,11 +278,13 @@ export function createOpenClawTools(
     }),
     ...collectPresentOpenClawTools([
       createFileShareTool({
+        imageReviewer: imageTool,
         agentSessionKey: options?.agentSessionKey,
         workspaceDir,
       }),
     ]),
     createChartRenderTool({
+      imageReviewer: imageTool,
       agentSessionKey: options?.agentSessionKey,
       workspaceDir,
     }),

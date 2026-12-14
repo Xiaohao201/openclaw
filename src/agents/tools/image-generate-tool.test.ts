@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { type AnyAgentTool, textResult } from "./common.js";
 
 let imageGenerationRuntime: typeof import("../../image-generation/runtime.js");
 let imageOps: typeof import("../../media/image-ops.js");
@@ -80,6 +81,7 @@ function createToolWithPrimaryImageModel(
   extra?: {
     agentDir?: string;
     workspaceDir?: string;
+    imageReviewer?: AnyAgentTool;
   },
 ) {
   ensureDefaultImageGenerationProvidersStubbed();
@@ -212,6 +214,146 @@ describe("createImageGenerateTool", () => {
   it("returns null when no image-generation model can be inferred", () => {
     stubImageGenerationProviders();
     expect(createImageGenerateTool({ config: {} })).toBeNull();
+  });
+
+  it("withholds all MEDIA paths when any generated image fails review", async () => {
+    const generate = stubEditedImageFlow();
+    const imageReviewer: AnyAgentTool = {
+      name: "image",
+      label: "Image",
+      description: "Review",
+      parameters: { type: "object", properties: {} },
+      execute: async () =>
+        textResult('{"status":"reject","observed":"错误网页","issues":["不是日报"]}', {}),
+    };
+    const tool = createToolWithPrimaryImageModel("google/gemini-3-pro-image-preview", {
+      imageReviewer,
+    });
+    await expect(
+      tool.execute("review", { prompt: "Daily report", imageRequirements: "日报" }),
+    ).rejects.toThrow(/不是日报/);
+    expect(generate).toHaveBeenCalledTimes(3);
+    expect(mediaStore.saveMediaBuffer).not.toHaveBeenCalled();
+  });
+
+  it("regenerates a mismatch with feedback and preserves original references and facts", async () => {
+    const generate = stubEditedImageFlow();
+    const execute = vi
+      .fn<AnyAgentTool["execute"]>()
+      .mockResolvedValueOnce(
+        textResult('{"status":"reject","observed":"错误网页","issues":["不是日报"]}', {}),
+      )
+      .mockResolvedValue(textResult('{"status":"pass","observed":"日报32条","issues":[]}', {}));
+    const tool = createToolWithPrimaryImageModel("google/gemini-3-pro-image-preview", {
+      imageReviewer: {
+        name: "image",
+        label: "Image",
+        description: "Review",
+        parameters: {},
+        execute,
+      },
+    });
+    const result = await tool.execute("repair", {
+      prompt: "Daily report",
+      image: "./reference.png",
+      imageRequirements: "新增32条",
+      resolution: "2K",
+    });
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(generate.mock.calls[1]?.[0]).toMatchObject({
+      prompt: expect.stringContaining("不是日报"),
+      inputImages: generate.mock.calls[0]?.[0].inputImages,
+      resolution: "2K",
+    });
+    expect(generate.mock.calls[1]?.[0].prompt).toContain("Daily report");
+    expect(generate.mock.calls[1]?.[0].prompt).toContain("新增32条");
+    expect(result.details).toMatchObject({ imageGenerationAttempts: 2 });
+    expect(mediaStore.saveMediaBuffer).toHaveBeenCalledOnce();
+  });
+
+  it("does not regenerate when the review service remains unavailable", async () => {
+    const generate = stubEditedImageFlow();
+    const execute = vi.fn<AnyAgentTool["execute"]>().mockRejectedValue(new Error("service down"));
+    const tool = createToolWithPrimaryImageModel("google/gemini-3-pro-image-preview", {
+      imageReviewer: {
+        name: "image",
+        label: "Image",
+        description: "Review",
+        parameters: {},
+        execute,
+      },
+    });
+    await expect(
+      tool.execute("review", { prompt: "Daily report", imageRequirements: "日报" }),
+    ).rejects.toMatchObject({ code: "unavailable" });
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(mediaStore.saveMediaBuffer).not.toHaveBeenCalled();
+  });
+
+  it("rechecks uncertainty before regenerating", async () => {
+    const generate = stubEditedImageFlow();
+    const execute = vi
+      .fn<AnyAgentTool["execute"]>()
+      .mockResolvedValueOnce(textResult('{"status":"uncertain","observed":"模糊","issues":[]}', {}))
+      .mockResolvedValueOnce(textResult('{"status":"uncertain","observed":"模糊","issues":[]}', {}))
+      .mockResolvedValueOnce(textResult('{"status":"uncertain","observed":"模糊","issues":[]}', {}))
+      .mockResolvedValue(textResult('{"status":"pass","observed":"日报","issues":[]}', {}));
+    const tool = createToolWithPrimaryImageModel("google/gemini-3-pro-image-preview", {
+      imageReviewer: {
+        name: "image",
+        label: "Image",
+        description: "Review",
+        parameters: {},
+        execute,
+      },
+    });
+    await tool.execute("review", { prompt: "Daily report", imageRequirements: "日报" });
+    expect(execute).toHaveBeenCalledTimes(4);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(mediaStore.saveMediaBuffer).toHaveBeenCalledOnce();
+  });
+
+  it("does not expose a passing image when another image in the batch fails", async () => {
+    const generate = stubEditedImageFlow();
+    generate.mockResolvedValue({
+      provider: "google",
+      model: "gemini-3-pro-image-preview",
+      attempts: [],
+      ignoredOverrides: [],
+      images: [
+        { buffer: Buffer.from("good"), mimeType: "image/png" },
+        { buffer: Buffer.from("bad"), mimeType: "image/png" },
+      ],
+    });
+    const execute = vi.fn<AnyAgentTool["execute"]>(async (_id, params) =>
+      textResult(
+        JSON.stringify({
+          status:
+            params.image === `data:image/png;base64,${Buffer.from("good").toString("base64")}`
+              ? "pass"
+              : "reject",
+          observed: "日报或错误页面",
+          issues: [],
+        }),
+        {},
+      ),
+    );
+    const tool = createToolWithPrimaryImageModel("google/gemini-3-pro-image-preview", {
+      imageReviewer: {
+        name: "image",
+        label: "Image",
+        description: "Review",
+        parameters: {},
+        execute,
+      },
+    });
+    await expect(
+      tool.execute("batch", { prompt: "Daily reports", count: 2, imageRequirements: "日报" }),
+    ).rejects.toThrow(/已自动修正两次/);
+    expect(generate).toHaveBeenCalledTimes(3);
+    expect(execute).toHaveBeenCalledTimes(6);
+    expect(mediaStore.saveMediaBuffer).not.toHaveBeenCalled();
   });
 
   it("matches image-generation providers across canonical provider aliases", () => {

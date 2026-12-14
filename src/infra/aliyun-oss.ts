@@ -205,6 +205,8 @@ export interface OssUploadResult {
 export async function uploadFileToOss(params: {
   config: AliyunOssConfig;
   localPath: string;
+  /** Already validated bytes; avoids re-reading a file changed during review. */
+  buffer?: Buffer;
   /** Download filename shown to the end user (Content-Disposition). */
   displayName: string;
   fetchImpl?: typeof fetch;
@@ -212,7 +214,8 @@ export async function uploadFileToOss(params: {
   const { config, localPath, displayName } = params;
   const fetchImpl = params.fetchImpl ?? fetch;
 
-  const body = await fs.readFile(localPath);
+  const body =
+    params.buffer !== undefined ? Buffer.from(params.buffer) : await fs.readFile(localPath);
   const extension = fileExtension(displayName);
   const objectKey = buildOssObjectKey(config.pathPrefix, extension);
   const contentType = contentTypeForExtension(extension);

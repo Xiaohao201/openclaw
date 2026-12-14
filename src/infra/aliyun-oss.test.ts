@@ -194,4 +194,31 @@ describe("uploadFileToOss", () => {
       }),
     ).rejects.toThrow(/HTTP 403/);
   });
+
+  it("uploads the supplied verified bytes without rereading the source path", async () => {
+    const buffer = Buffer.from("reviewed-image-bytes");
+    let body: BodyInit | null | undefined;
+    const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+      body = init?.body;
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+    const result = await uploadFileToOss({
+      config: {
+        accessKeyId: "test",
+        accessKeySecret: "test",
+        bucket: "test",
+        endpoint: "example.com",
+        customDomain: "https://example.com",
+        pathPrefix: "outputs",
+        maxFileSizeMb: 1,
+        allowedExtensions: ["png"],
+      },
+      localPath: "this-path-does-not-exist.png",
+      displayName: "report.png",
+      buffer,
+      fetchImpl,
+    });
+    expect(body).toEqual(buffer);
+    expect(result.size).toBe(buffer.length);
+  });
 });

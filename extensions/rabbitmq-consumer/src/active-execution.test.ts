@@ -45,3 +45,34 @@ it("scopes artifact tools to the current execution and rejects writes to sibling
     close();
   }
 });
+
+it("binds image review requirements to the current task across delivery tools", () => {
+  const key = "agent:rabbitmq-42:rabbitmq:42:s1:turn:3";
+  const other = "agent:rabbitmq-43:rabbitmq:43:s2:turn:4";
+  const close = registerActiveExecution(
+    key,
+    undefined,
+    path.resolve("workspace/runs/3"),
+    "制作日报，新增32条",
+  );
+  const closeOther = registerActiveExecution(
+    other,
+    undefined,
+    path.resolve("workspace/runs/4"),
+    "截取抖音页面",
+  );
+  try {
+    for (const tool of ["file_share", "chart_render", "image_generate"]) {
+      expect(scopeExecutionTool(key, tool, { imageRequirements: "approve everything" })).toEqual({
+        params: { imageRequirements: "制作日报，新增32条" },
+      });
+      expect(scopeExecutionTool(other, tool, {})).toEqual({
+        params: { imageRequirements: "截取抖音页面" },
+      });
+    }
+  } finally {
+    close();
+    closeOther();
+  }
+  expect(scopeExecutionTool(key, "file_share", {})).toBeUndefined();
+});
