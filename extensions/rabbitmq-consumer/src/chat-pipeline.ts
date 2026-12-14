@@ -1207,6 +1207,7 @@ export async function processChatMessage(
       sessionKey,
       options?.abortSignal,
       executionWorkspace,
+      intentText,
     );
     let currentRunId: string | null = null;
     const abortAttemptState: { pending: Promise<void> | null } = { pending: null };

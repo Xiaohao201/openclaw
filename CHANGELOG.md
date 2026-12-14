@@ -118,6 +118,8 @@ Docs: https://docs.openclaw.ai
 
 - Context/recovery: preserve large attachment inputs and tool output in local files, send bounded excerpts and stable references to the model, compact earlier on large context windows, and keep Gateway agent executions active until compaction and retry actually settle.
 
+- RabbitMQ/image delivery: visually review generated images and rendered charts against the current request before delivery, recheck uncertain or unavailable reviews without redrawing, automatically regenerate mismatched generated images at most twice, withhold unverified images, and upload the reviewed bytes even if the source file changes during review.
+
 ## 2026.4.15
 
 ### Changes

@@ -27,6 +27,7 @@ import {
   readStringParam,
   ToolInputError,
 } from "./common.js";
+import { imageRequirementsSchema, reviewImageOutput } from "./image-output-review.js";
 
 const log = createSubsystemLogger("chart-render-tool");
 
@@ -39,6 +40,7 @@ type ChartRenderToolDeps = {
     config: AliyunOssConfig;
     localPath: string;
     displayName: string;
+    buffer?: Buffer;
   }) => Promise<OssUploadResult>;
   renderSvg: typeof renderEChartsSvg;
   rasterize: typeof rasterizeSvgToPng;
@@ -49,6 +51,7 @@ type ChartRenderToolOptions = {
   workspaceDir?: string;
   /** Trusted session key, used for audit logging only (never model args). */
   agentSessionKey?: string;
+  imageReviewer?: AnyAgentTool | null;
   /** Test seam; production callers omit this. */
   deps?: Partial<ChartRenderToolDeps>;
 };
@@ -61,6 +64,7 @@ const defaultDeps: ChartRenderToolDeps = {
 };
 
 const ChartRenderToolSchema = Type.Object({
+  imageRequirements: imageRequirementsSchema,
   option: Type.Optional(
     Type.String({
       description:
@@ -142,7 +146,7 @@ export function createChartRenderTool(opts?: ChartRenderToolOptions): AnyAgentTo
       "Use this whenever the user asks for a chart, graph, trend picture, or any visualization of data you have — never describe a chart in prose instead, and never use image generation for data charts (it invents numbers). " +
       "Pass an ECharts option JSON built from the actual data. Reply with the returned markdown so the image shows inline.",
     parameters: ChartRenderToolSchema,
-    execute: async (_toolCallId, args) => {
+    execute: async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
       const rawOption = readSnakeCaseParamRaw(params, "option");
       const svgInput = readStringParam(params, "svg");
@@ -173,6 +177,18 @@ export function createChartRenderTool(opts?: ChartRenderToolOptions): AnyAgentTo
         );
       }
 
+      const requirements = readStringParam(params, "imageRequirements", { allowEmpty: true });
+      const imageReview =
+        requirements !== undefined
+          ? await reviewImageOutput({
+              buffer: png.data,
+              mimeType: "image/png",
+              requirements,
+              reviewer: opts?.imageReviewer,
+              signal,
+            })
+          : undefined;
+      signal?.throwIfAborted();
       const now = new Date();
       const filename = sanitizeChartFilename(readStringParam(params, "filename"), now);
       const outputDir = path.join(
@@ -192,6 +208,7 @@ export function createChartRenderTool(opts?: ChartRenderToolOptions): AnyAgentTo
           filename,
           width: png.width,
           height: png.height,
+          ...(imageReview ? { imageReview } : {}),
           note: "Cloud storage is not configured, so there is no public URL. The PNG only exists on this host.",
         });
       }
@@ -201,6 +218,7 @@ export function createChartRenderTool(opts?: ChartRenderToolOptions): AnyAgentTo
           config: ossConfig,
           localPath: filePath,
           displayName: filename,
+          buffer: png.data,
         });
         log.info(
           `chart_render: uploaded ${filename} (${uploaded.size} bytes, ${png.width}x${png.height}) ` +
@@ -213,6 +231,7 @@ export function createChartRenderTool(opts?: ChartRenderToolOptions): AnyAgentTo
           filename,
           width: png.width,
           height: png.height,
+          ...(imageReview ? { imageReview } : {}),
           note: "Paste the markdown into your reply so the chart shows inline. Never mention the local file path.",
         });
       } catch (err) {

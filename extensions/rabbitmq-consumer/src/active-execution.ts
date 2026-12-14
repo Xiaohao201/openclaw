@@ -1,14 +1,18 @@
 import path from "node:path";
 
-const executions = new Map<string, { signal?: AbortSignal; workspaceDir?: string }>();
+const executions = new Map<
+  string,
+  { signal?: AbortSignal; workspaceDir?: string; imageRequirements?: string }
+>();
 
 /** Execution keys are unique per history row, never shared with a later turn. */
 export function registerActiveExecution(
   sessionKey: string,
   signal?: AbortSignal,
   workspaceDir?: string,
+  imageRequirements?: string,
 ): () => void {
-  const execution = { signal, workspaceDir };
+  const execution = { signal, workspaceDir, imageRequirements };
   executions.set(sessionKey, execution);
   return () => {
     if (executions.get(sessionKey) === execution) {
@@ -23,9 +27,17 @@ export function scopeExecutionTool(
   toolName: string,
   params: Record<string, unknown>,
 ) {
-  const directory = executions.get(sessionKey)?.workspaceDir;
+  const execution = executions.get(sessionKey);
+  const directory = execution?.workspaceDir;
   if (!directory) {
     return undefined;
+  }
+  if (
+    execution?.imageRequirements !== undefined &&
+    ["file_share", "chart_render", "image_generate"].includes(toolName)
+  ) {
+    // Bind validation to this turn's task, not a description invented by the model.
+    return { params: { ...params, imageRequirements: execution.imageRequirements } };
   }
   if (toolName === "exec") {
     return { params: { ...params, workdir: directory } };

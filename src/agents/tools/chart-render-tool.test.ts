@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AliyunOssConfig } from "../../infra/aliyun-oss.js";
 import { createChartRenderTool, sanitizeChartFilename } from "./chart-render-tool.js";
+import { type AnyAgentTool, textResult } from "./common.js";
 
 const TEST_CONFIG: AliyunOssConfig = {
   accessKeyId: "ak",
@@ -30,9 +31,10 @@ describe("chart_render tool", () => {
   let uploads: Array<{ localPath: string; displayName: string }>;
   let rendered: Array<{ option: Record<string, unknown>; width: number; height: number }>;
 
-  function makeTool(options?: { ossConfigured?: boolean }) {
+  function makeTool(options?: { ossConfigured?: boolean; imageReviewer?: AnyAgentTool }) {
     return createChartRenderTool({
       workspaceDir,
+      imageReviewer: options?.imageReviewer,
       agentSessionKey: "agent:rabbitmq-2059:rabbitmq:2059:session_x",
       deps: {
         resolveConfig: () => (options?.ossConfigured === false ? null : TEST_CONFIG),
@@ -92,6 +94,34 @@ describe("chart_render tool", () => {
   it("clamps requested dimensions", async () => {
     await run(makeTool(), { option: OPTION_JSON, width: 10, height: 99_999 });
     expect(rendered[0]).toMatchObject({ width: 200, height: 4000 });
+  });
+
+  it("reviews the rasterized image before exposing a URL or local result", async () => {
+    const imageReviewer: AnyAgentTool = {
+      name: "image",
+      label: "Image",
+      description: "Review",
+      parameters: { type: "object", properties: {} },
+      execute: async () =>
+        textResult('{"status":"reject","observed":"空白图","issues":["没有要求的数据"]}', {}),
+    };
+    for (const ossConfigured of [true, false]) {
+      await expect(
+        run(makeTool({ imageReviewer, ossConfigured }), {
+          option: OPTION_JSON,
+          imageRequirements: "显示7/1为1，7/25为11",
+        }),
+      ).rejects.toThrow(/没有要求的数据/);
+    }
+    expect(uploads).toHaveLength(0);
+    expect(await fs.readdir(workspaceDir)).toEqual([]);
+  });
+
+  it("fails closed when required chart review is unavailable", async () => {
+    await expect(
+      run(makeTool(), { option: OPTION_JSON, imageRequirements: "趋势图" }),
+    ).rejects.toThrow(/核验不可用/);
+    expect(uploads).toHaveLength(0);
   });
 
   it("accepts a raw svg instead of an option and skips the ECharts renderer", async () => {
