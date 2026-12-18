@@ -11,7 +11,7 @@ import type { ActionRunnerDeps, ScheduleActionType } from "./types.js";
 
 const MAX_INSTRUCTION = 2000;
 const WAIT_WINDOW_MS = 30_000;
-const EXECUTION_TIMEOUT_MS = 15 * 60_000;
+const EXECUTION_TIMEOUT_MS = 30 * 60_000;
 
 /** A wait/RPC timeout is not a model termination. Never release capacity on uncertainty. */
 async function waitUntilSettled(

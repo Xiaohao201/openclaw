@@ -185,6 +185,45 @@ describe("agentPromptAction runner", () => {
     }
   });
 
+  it("allows thirty minutes by default and retains capacity until cancellation settles", async () => {
+    vi.useFakeTimers();
+    let runtimeSettled = false;
+    const subagent = makeSubagent("late response");
+    vi.mocked(subagent.waitForRun).mockImplementation(async () =>
+      runtimeSettled
+        ? { status: "error", endedAt: Date.now(), error: "aborted" }
+        : { status: "timeout" },
+    );
+    const abortRun = vi.fn(async () => true);
+    const deliver = vi.fn(async () => true);
+    let settled = false;
+    const running = agentPromptAction
+      .makeRunner(deps({ subagent, abortRun, deliver }))(task())
+      .then((result) => {
+        settled = true;
+        return result;
+      });
+    try {
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(abortRun).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
+      expect(abortRun).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(abortRun).toHaveBeenCalledExactlyOnceWith(`${task().sessionKey}:sched`);
+      expect(settled).toBe(false);
+      expect(deliver).not.toHaveBeenCalled();
+      runtimeSettled = true;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await running).toMatchObject({ ok: false, code: "execution_timeout" });
+      expect(deliver).not.toHaveBeenCalled();
+    } finally {
+      runtimeSettled = true;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await running;
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps waiting through a non-terminal timeout and uses a dedicated execution lane", async () => {
     vi.useFakeTimers();
     try {

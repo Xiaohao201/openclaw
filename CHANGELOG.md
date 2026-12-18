@@ -120,6 +120,8 @@ Docs: https://docs.openclaw.ai
 
 - RabbitMQ/image delivery: visually review generated images and rendered charts against the current request before delivery, recheck uncertain or unavailable reviews without redrawing, automatically regenerate mismatched generated images at most twice, withhold unverified images, and upload the reviewed bytes even if the source file changes during review.
 
+- Leading v2/schedules: allow agent tasks to run for 30 minutes instead of 15 before requesting cancellation, while retaining execution capacity until termination is confirmed.
+
 ## 2026.4.15
 
 ### Changes
