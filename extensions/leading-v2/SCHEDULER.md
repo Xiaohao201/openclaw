@@ -13,7 +13,7 @@
 | 每用户等待队列       | 2               | 每个用户最多保留 2 次等待执行的任务，不包含其运行中的任务                |
 | 同任务等待数量       | 1               | 同一任务最多保留 1 次待执行；再次触发时合并，不新增排队项                |
 | 最大排队时间         | 10 分钟         | 从首次进入队列起算，重复触发合并不会重新计时；达到期限后在后续检查中跳过 |
-| 单次模型任务执行期限 | 15 分钟         | 从该次任务向模型派发时起算，不包含前面的排队时间                         |
+| 单次模型任务执行期限 | 30 分钟         | 从该次任务向模型派发时起算，不包含前面的排队时间                         |
 | 模型运行状态等待窗口 | 30 秒           | 等待任务结束，并检查超时、取消状态；不是调度扫描频率                     |
 | 调度扫描间隔         | 60 秒           | 默认每分钟扫描到期计划；任务到点不保证在该秒立即启动                     |
 | 连续失败停用阈值     | 5 次            | 实际执行连续失败达到 5 次后停用计划，成功执行会清零失败次数              |
@@ -35,15 +35,15 @@
 过期、合并、容量不足不会增加 `fail_count`，本次触发被跳过后，计划仍可在下一周期触发。
 `last_run_at` 记录实际派发时间；`next_run_at` 在本次触发被容量限制拒绝时也会向后推进。
 
-### 单次执行超过 15 分钟如何处理
+### 单次执行超过 30 分钟如何处理
 
-15 分钟限制针对 `agent_prompt` 的一次完整模型任务，包含其中的模型思考、工具调用
-及等待过程，不是每次模型调用都重新获得 15 分钟，也不是所有定时任务共用 15 分钟。
+30 分钟限制针对 `agent_prompt` 的一次完整模型任务，包含其中的模型思考、工具调用
+及等待过程，不是每次模型调用都重新获得 30 分钟，也不是所有定时任务共用 30 分钟。
 它不是从创建计划开始算，也不包含等待队列中的时间。
 
 达到期限后，请求取消该次执行，继续等待确认其已结束，然后才释放并发位置。
 取消请求被接受不等于执行已经结束。检查可能滞后一个 30 秒等待窗口，
-取消本身也可能需要时间，因此 15 分钟不是精确的强制终止时刻。
+取消本身也可能需要时间，因此 30 分钟不是精确的强制终止时刻。
 超时执行确认结束后按执行失败处理；它不会直接删除计划，但仍适用连续 5 次失败停用规则。
 
 如果始终无法确认结束，该任务会持续占用位置并记录异常；8 个位置全部卡住时，
@@ -89,7 +89,7 @@
 - `src/schedule/scheduler.ts`：`SCHEDULE_LIMITS` 定义并发、排队容量与排队期限；
   `MAX_FAILS` 定义失败停用阈值；`start()` 定义默认扫描间隔。
   每用户运行 1 个、同任务只保留 1 个等待项由调度逻辑保证。
-- `src/schedule/actions/agent-prompt-action.ts`：`EXECUTION_TIMEOUT_MS` 定义 15 分钟执行期限，
+- `src/schedule/actions/agent-prompt-action.ts`：`EXECUTION_TIMEOUT_MS` 定义 30 分钟执行期限，
   `WAIT_WINDOW_MS` 定义 30 秒等待窗口。内部依赖允许覆盖执行期限，但当前不是用户配置入口。
 - `src/schedule/execution-journal.ts`：`KEEP_EVENTS` 定义事件保留数量。
 - `index.ts`：连接调度器、事件文件以及运行取消接口。
@@ -109,7 +109,7 @@ run. Defaults are defined in `src/schedule/scheduler.ts`:
 | Waiting occurrences                  | 100 total, 2 per user     |
 | Waiting occurrences of the same task | 1                         |
 | Maximum queue age                    | 10 minutes                |
-| Agent execution deadline             | 15 minutes after dispatch |
+| Agent execution deadline             | 30 minutes after dispatch |
 
 Due triggers for a queued task merge without refreshing its queue age. A running
 task may have one waiting occurrence, subject to the queue limits. Missed intervals
