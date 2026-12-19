@@ -3,7 +3,7 @@ import type { ApiKeyResolver } from "../client/key-resolver.js";
 import type { BackendConfig } from "../client/types.js";
 import { debugLog } from "./debug.js";
 import type { PendingTaskRegistry } from "./pending-store.js";
-import type { NotifyConfig, NotifyKind, PendingTask, PollAdapter } from "./types.js";
+import type { NotifyConfig, NotifyKind, PendingTask, PollAdapter, PollResult } from "./types.js";
 
 /** Delivers the finished-task summary to the user. Injected so the transport
  * (Mercure for the web deployment, or any future channel) stays out of the notifier. */
@@ -19,6 +19,8 @@ export interface CompletionNotifierDeps {
   // Partial: a kind without a registered adapter is dropped in processOne, so
   // callers may wire only the kinds they actually poll.
   adapters: Partial<Record<NotifyKind, PollAdapter>>;
+  onProgress?: (task: PendingTask, result: PollResult) => void;
+  onFinish?: (task: PendingTask) => void;
 }
 
 /**
@@ -30,6 +32,7 @@ export interface CompletionNotifierDeps {
 export class CompletionNotifier {
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
+  private stopped = false;
 
   constructor(private readonly deps: CompletionNotifierDeps) {}
 
@@ -38,6 +41,7 @@ export class CompletionNotifier {
       return;
     }
     const { notify, logger } = this.deps;
+    this.stopped = false;
     this.timer = setInterval(() => {
       void this.tick();
     }, notify.pollIntervalMs);
@@ -49,6 +53,7 @@ export class CompletionNotifier {
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -57,12 +62,17 @@ export class CompletionNotifier {
 
   /** One polling pass. Public for tests; guarded against re-entrancy. */
   async tick(): Promise<void> {
-    if (this.ticking) {
+    if (this.ticking || this.stopped) {
       return;
     }
     this.ticking = true;
     try {
       const { registry, notify } = this.deps;
+      for (const task of registry.all()) {
+        if (task.expiresAt <= Date.now()) {
+          this.deps.onFinish?.(task);
+        }
+      }
       const pruned = registry.prune(Date.now());
       if (pruned > 0) {
         this.deps.logger.info(`[LEADING_V2_NOTIFY] Pruned ${pruned} expired task(s)`);
@@ -99,7 +109,7 @@ export class CompletionNotifier {
       return;
     }
 
-    let result: { terminal: boolean; summary: string };
+    let result: PollResult;
     try {
       result = await adapter(task, apiKey, config);
     } catch (error) {
@@ -109,8 +119,18 @@ export class CompletionNotifier {
       return;
     }
     debugLog(`poll id=${task.id} terminal=${result.terminal}`);
+    if (this.stopped) {
+      return;
+    }
+    this.deps.onProgress?.(task, result);
     if (!result.terminal) {
       registry.update(task.id, { attempts: task.attempts + 1 });
+      return;
+    }
+    if (task.schedule && result.outcome) {
+      // A backend failure receipt must never become a successful scheduled report.
+      registry.remove(task.id);
+      this.deps.onFinish?.(task);
       return;
     }
 
@@ -125,6 +145,7 @@ export class CompletionNotifier {
       debugLog(`deliver id=${task.id} ERROR ${String(error)}`);
       logger.error(`[LEADING_V2_NOTIFY] deliver failed for ${task.id}: ${String(error)}`);
     } finally {
+      this.deps.onFinish?.(task);
       registry.remove(task.id);
     }
   }

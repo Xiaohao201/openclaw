@@ -18,6 +18,18 @@ function transport(id: string, result: { ok: boolean; note?: string }): Notifica
 }
 
 describe("Notifier", () => {
+  it("requires history commit for scheduled delivery even when live push succeeds", async () => {
+    const notifier = new Notifier([
+      transport("mercure", { ok: true }),
+      transport("db-history", { ok: false }),
+    ]);
+    expect(
+      await notifier.notify(
+        { ...note, schedule: { taskId: "test-task", runId: "test-run", firedAt: 1 } },
+        {},
+      ),
+    ).toBe(false);
+  });
   it("fans out and returns true if any transport accepts", async () => {
     const t1 = transport("a", { ok: false, note: "skip" });
     const t2 = transport("b", { ok: true });

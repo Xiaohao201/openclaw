@@ -26,9 +26,20 @@ export class MercurePusher {
     return this.send(topic, { type: "notification", ...data });
   }
 
-  private async send(topic: string, data: Record<string, unknown>): Promise<boolean> {
+  async sendScheduleProgress(uid: string): Promise<boolean> {
+    return this.send(`lobster/user/${uid}`, { type: "schedule_progress" }, true);
+  }
+
+  private async send(
+    topic: string,
+    data: Record<string, unknown>,
+    privateEvent = false,
+  ): Promise<boolean> {
     const token = await this.publisherJwt();
     const body = new URLSearchParams({ topic, data: JSON.stringify(data) });
+    if (privateEvent) {
+      body.set("private", "on");
+    }
     const res = await fetch(this.config.hubUrl, {
       method: "POST",
       headers: {

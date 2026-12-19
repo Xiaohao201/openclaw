@@ -1,4 +1,5 @@
 import type { BackendConfig } from "../client/types.js";
+import type { ScheduleRunMetadata } from "./history-row.js";
 
 /** The async task kinds the completion-notifier can watch. */
 export type NotifyKind = "crawl_refresh" | "link_check" | "legal_check";
@@ -25,6 +26,7 @@ export interface PendingTask {
   attempts: number;
   notified: boolean;
   expiresAt: number;
+  schedule?: ScheduleRunMetadata;
 }
 
 export interface NotifyConfig {
@@ -37,6 +39,8 @@ export interface NotifyConfig {
 /** Result of polling one task's backend status. */
 export interface PollResult {
   terminal: boolean;
+  active?: boolean;
+  outcome?: "failed" | "cancelled";
   /** Human-facing one-line/short summary to hand the agent when terminal. */
   summary: string;
 }

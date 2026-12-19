@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import type { PluginLogger } from "../../api.js";
 import { computeNext } from "./compute-next.js";
+import type { RunIdentity, RunProgress, ScheduleProgress } from "./run-progress.js";
 import type { ScheduleStore } from "./schedule-store.js";
 import type { ActionRunner, ScheduledTask } from "./types.js";
 
@@ -15,6 +17,8 @@ export type ScheduleEvent = {
   taskId: string;
   uid: string;
   at: number;
+  runId?: string;
+  firedAt?: number;
   outcome:
     | "queued"
     | "running"
@@ -35,13 +39,20 @@ export interface SchedulerDeps {
   tickIntervalMs?: number;
   now?: () => number;
   onEvent?: (event: ScheduleEvent) => void;
+  progress?: ScheduleProgress;
 }
 
-type Waiting = { task: ScheduledTask; queuedAt: number };
+type Waiting = {
+  task: ScheduledTask;
+  queuedAt: number;
+  identity: RunIdentity;
+  progress?: RunProgress;
+};
 
 /** Single-owner scheduler. Admission is bounded; model lifetime owns the slot. */
 export class Scheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   private ticking = false;
   private stopped = false;
   private readonly queue = new Map<string, Waiting>();
@@ -62,6 +73,15 @@ export class Scheduler {
       return;
     }
     this.stopped = false;
+    if (this.deps.progress) {
+      this.heartbeatTimer = setInterval(() => {
+        this.prune(this.now());
+        for (const entry of this.queue.values()) {
+          entry.progress?.heartbeat();
+        }
+      }, 25_000);
+      this.heartbeatTimer.unref?.();
+    }
     this.timer = setInterval(() => {
       void this.tick().catch((error: unknown) => {
         this.deps.logger.error(`[LEADING_V2_SCHED] Scan failed: ${String(error)}`);
@@ -80,8 +100,11 @@ export class Scheduler {
       clearInterval(this.timer);
     }
     this.timer = null;
+    clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = undefined;
     for (const entry of this.queue.values()) {
-      this.emit(entry.task, "cancelled", "service stopping");
+      entry.progress?.stage("cancelled");
+      this.emit(entry.task, "cancelled", "service stopping", entry.identity);
     }
     this.queue.clear();
     for (const { controller } of this.active.values()) {
@@ -130,9 +153,16 @@ export class Scheduler {
           this.emit(task, "queue_full");
           continue;
         }
-        this.queue.set(task.id, { task, queuedAt: now });
+        const progress = this.deps.progress?.create(task, now);
+        const identity = progress?.identity ?? {
+          taskId: task.id,
+          runId: randomUUID(),
+          firedAt: now,
+        };
+        this.queue.set(task.id, { task, queuedAt: now, identity, progress });
+        progress?.stage("queued");
         this.lastAdmittedUser = task.uid;
-        this.emit(task, "queued");
+        this.emit(task, "queued", undefined, identity);
         this.drain(now);
       }
     } finally {
@@ -175,11 +205,18 @@ export class Scheduler {
       const current = this.deps.store.get(id);
       if (!current?.enabled || current.uid !== entry.task.uid) {
         this.queue.delete(id);
-        this.emit(entry.task, "cancelled", "schedule removed, disabled, or reassigned");
+        entry.progress?.stage("cancelled");
+        this.emit(
+          entry.task,
+          "cancelled",
+          "schedule removed, disabled, or reassigned",
+          entry.identity,
+        );
       } else if (now - entry.queuedAt >= SCHEDULE_LIMITS.queueTtlMs) {
         this.queue.delete(id);
         expired.add(id);
-        this.emit(entry.task, "queue_expired");
+        entry.progress?.stage("cancelled");
+        this.emit(entry.task, "queue_expired", undefined, entry.identity);
       }
     }
     return expired;
@@ -211,11 +248,11 @@ export class Scheduler {
       }
       this.lastUser = task.uid;
       this.deps.store.update(task.id, { lastRunAt: now });
-      this.emit(task, "running");
+      this.emit(task, "running", undefined, entry.identity);
       // Install the reservation before calling any asynchronous runner.
       const controller = new AbortController();
       const work = Promise.resolve()
-        .then(() => this.runOne(task, slot, controller.signal))
+        .then(() => this.runOne(task, slot, controller.signal, entry))
         .finally(() => {
           this.active.delete(slot);
           this.drain();
@@ -224,45 +261,72 @@ export class Scheduler {
     }
   }
 
-  private async runOne(task: ScheduledTask, slot: number, signal: AbortSignal): Promise<void> {
+  private async runOne(
+    task: ScheduledTask,
+    slot: number,
+    signal: AbortSignal,
+    entry: Waiting,
+  ): Promise<void> {
+    let deferred = false;
     try {
       const runner = this.deps.runners[task.action.tool];
       if (!runner) {
-        this.recordFail(task, "action runner unavailable");
+        entry.progress?.stage("failed");
+        this.recordFail(task, "action runner unavailable", entry.identity);
         return;
       }
       if (signal.aborted) {
-        this.emit(task, "cancelled", "service stopping");
+        entry.progress?.stage("cancelled");
+        this.emit(task, "cancelled", "service stopping", entry.identity);
         return;
       }
-      const result = await runner(task, { lane: `leading-v2-schedule-${slot}`, signal });
+      const result = await runner(task, {
+        lane: `leading-v2-schedule-${slot}`,
+        signal,
+        identity: entry.identity,
+        progress: entry.progress,
+      });
       if (result.ok) {
+        deferred = result.deferred === true;
         this.deps.store.update(task.id, { failCount: 0 });
-        this.emit(task, "completed");
+        this.emit(task, "completed", undefined, entry.identity);
       } else if (result.code === "cancelled") {
-        this.emit(task, "cancelled", result.note);
+        entry.progress?.stage("cancelled");
+        this.emit(task, "cancelled", result.note, entry.identity);
       } else {
-        this.recordFail(task, result.note ?? "runner returned ok=false");
+        entry.progress?.stage("failed");
+        this.recordFail(task, result.note ?? "runner returned ok=false", entry.identity);
       }
     } catch (error) {
-      this.recordFail(task, String(error));
+      entry.progress?.stage("failed");
+      this.recordFail(task, String(error), entry.identity);
+    } finally {
+      if (!deferred) {
+        entry.progress?.finish();
+      }
     }
   }
 
-  private recordFail(task: ScheduledTask, note: string): void {
+  private recordFail(task: ScheduledTask, note: string, identity?: RunIdentity): void {
     const failCount = (this.deps.store.get(task.id)?.failCount ?? task.failCount) + 1;
     this.deps.store.update(task.id, {
       failCount,
       ...(failCount >= MAX_FAILS ? { enabled: false } : {}),
     });
-    this.emit(task, "failed", note);
+    this.emit(task, "failed", note, identity);
   }
 
-  private emit(task: ScheduledTask, outcome: ScheduleEvent["outcome"], note?: string): void {
+  private emit(
+    task: ScheduledTask,
+    outcome: ScheduleEvent["outcome"],
+    note?: string,
+    identity?: RunIdentity,
+  ): void {
     const event: ScheduleEvent = {
       taskId: task.id,
       uid: task.uid,
       at: this.now(),
+      ...(identity ? { runId: identity.runId, firedAt: identity.firedAt } : {}),
       outcome,
       ...(note ? { note: note.slice(0, 1000) } : {}),
     };

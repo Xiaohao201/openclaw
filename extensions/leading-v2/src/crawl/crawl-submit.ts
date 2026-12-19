@@ -3,6 +3,7 @@ import { type FieldValue, postForm } from "../client/http-client.js";
 import type { ApiKeyResolver } from "../client/key-resolver.js";
 import type { BackendConfig } from "../client/types.js";
 import { debugLog } from "../notify/debug.js";
+import type { ScheduleRunMetadata } from "../notify/history-row.js";
 import type { PendingTaskRegistry } from "../notify/pending-store.js";
 import type { DeliveryTarget } from "../notify/types.js";
 
@@ -19,6 +20,7 @@ export interface CrawlNotifyTarget {
   mercureTopic: string;
   delivery?: DeliveryTarget;
   ttlMs: number;
+  schedule?: ScheduleRunMetadata;
 }
 
 export type CrawlSubmitResult =
@@ -146,6 +148,7 @@ export async function submitCrawlRefresh(args: {
       attempts: 0,
       notified: false,
       expiresAt: now + notify.ttlMs,
+      ...(notify.schedule ? { schedule: notify.schedule } : {}),
     });
     debugLog(
       `submitCrawlRefresh uuid=${uuid} registered notify mercureTopic=${notify.mercureTopic}`,

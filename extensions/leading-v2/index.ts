@@ -36,6 +36,7 @@ import { debugLog } from "./src/notify/debug.js";
 import { resolveSmtpConfig } from "./src/notify/email-client.js";
 import { createEmailSendToolFactory } from "./src/notify/email-tool.js";
 import { clearNotifyEnqueue, setNotifyEnqueue } from "./src/notify/enqueue-bridge.js";
+import type { ScheduleRunMetadata } from "./src/notify/history-row.js";
 import { pollLegalCheck } from "./src/notify/legal-check-adapter.js";
 import { pollLinkCheck } from "./src/notify/link-check-adapter.js";
 import { MercurePusher, resolveMercureConfig } from "./src/notify/mercure.js";
@@ -55,6 +56,8 @@ import {
 } from "./src/opinion/opinion-read-tools.js";
 import { buildRunners } from "./src/schedule/actions/registry.js";
 import { ExecutionJournal } from "./src/schedule/execution-journal.js";
+import { writeProgress } from "./src/schedule/progress-store.js";
+import { ScheduleProgress } from "./src/schedule/run-progress.js";
 import { getSharedScheduleStore } from "./src/schedule/schedule-store.js";
 import {
   createScheduleCreateToolFactory,
@@ -162,6 +165,7 @@ export default definePluginEntry({
 
     let notifier: CompletionNotifier | undefined;
     let scheduler: Scheduler | undefined;
+    let progress: ScheduleProgress | undefined;
     let executionJournal: ExecutionJournal | undefined;
     api.registerService({
       id: "leading-v2",
@@ -180,17 +184,22 @@ export default definePluginEntry({
           // T1 = Mercure `notification` event on the user's topic (web frontend
           // renders it via one handler — see plan-notifier-delivery.md §3.1).
           const mercureCfg = resolveMercureConfig(api.pluginConfig ?? {});
+          const mercure = mercureCfg ? new MercurePusher(mercureCfg, ctx.logger) : undefined;
           const transports: NotificationTransport[] = [];
-          if (mercureCfg) {
+          if (mercure) {
             // T1 live in-app event (renders if the user's chat SSE is open).
-            transports.push(
-              new MercureNotificationTransport(new MercurePusher(mercureCfg, ctx.logger)),
-            );
+            transports.push(new MercureNotificationTransport(mercure));
           }
           if (config.db) {
             // T2 durable: persist as an assistant-only history row so it shows
             // on next reload even if the user was offline (key for scheduled tasks).
-            transports.push(new DbHistoryTransport(config.db, ctx.logger));
+            transports.push(
+              new DbHistoryTransport(
+                config.db,
+                ctx.logger,
+                (uid) => mercure?.sendScheduleProgress(uid) ?? Promise.resolve(),
+              ),
+            );
           }
           const smtpCfg = resolveSmtpConfig(api.pluginConfig ?? {});
           if (smtpCfg && config.db) {
@@ -222,6 +231,7 @@ export default definePluginEntry({
                 backendId: string;
                 title: string | null;
                 kind: NotifyKind;
+                schedule?: ScheduleRunMetadata;
               },
               summary: string,
             ) => {
@@ -237,6 +247,7 @@ export default definePluginEntry({
                   title: task.title ? titles.named(task.title) : titles.done,
                   body: summary,
                   ts: Date.now(),
+                  ...(task.schedule ? { schedule: task.schedule } : {}),
                 },
                 { mercureTopic: topic, sessionKey: task.sessionKey },
               );
@@ -254,6 +265,29 @@ export default definePluginEntry({
               deliver,
               logger: ctx.logger,
               adapters,
+              onProgress: (task, result) => {
+                if (!task.schedule?.runId) {
+                  return;
+                }
+                const run = progress?.find(task.uid, {
+                  ...task.schedule,
+                  runId: task.schedule.runId,
+                });
+                if (result.outcome) {
+                  run?.stage(result.outcome);
+                } else if (result.terminal) {
+                  run?.stage("generated");
+                } else if (result.active) {
+                  run?.heartbeat();
+                }
+              },
+              onFinish: (task) => {
+                if (task.schedule?.runId) {
+                  progress
+                    ?.find(task.uid, { ...task.schedule, runId: task.schedule.runId })
+                    ?.finish();
+                }
+              },
             });
             notifier.start();
 
@@ -300,6 +334,17 @@ export default definePluginEntry({
           // billed onto the same history_messages columns. Providers quote unit
           // prices in different currencies; this folds them into one.
           if (backgroundPollingEnabled) {
+            if (config.db && process.env.LEADING_V2_SCHEDULE_PROGRESS !== "0") {
+              const db = config.db;
+              progress = new ScheduleProgress(
+                {
+                  write: (snapshot) => writeProgress(db, snapshot),
+                  refresh: (uid) => mercure?.sendScheduleProgress(uid) ?? Promise.resolve(),
+                },
+                ctx.logger,
+              );
+              progress.start();
+            }
             const usagePolicy = resolveUsageCurrencyPolicy(api.pluginConfig ?? {});
             ctx.logger.info(
               `[LEADING_V2] Scheduled-run usage accounting in ${usagePolicy.currency} ` +
@@ -310,6 +355,7 @@ export default definePluginEntry({
               resolver,
               registry: pendingTasks,
               subagent: api.runtime?.subagent,
+              events: api.runtime?.events,
               abortRun: async (sessionKey) => {
                 const { abortAgentHarnessRun } =
                   await import("./src/schedule/agent-control.runtime.js");
@@ -330,6 +376,7 @@ export default definePluginEntry({
               runners,
               logger: ctx.logger,
               onEvent: (event) => executionJournal?.record(event),
+              progress,
             });
             scheduler.start();
           } else {
@@ -346,6 +393,7 @@ export default definePluginEntry({
         clearNotifyEnqueue();
         notifier?.stop();
         await scheduler?.stop();
+        await progress?.stop();
         await executionJournal?.flush();
         await pendingTasks.flush();
         await scheduleStore.flush();

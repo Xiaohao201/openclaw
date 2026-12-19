@@ -23,10 +23,14 @@ export async function pollCrawlRefresh(
 
   if (status === "failed" || status === "stop") {
     const label = status === "failed" ? "失败" : "已停止";
-    return { terminal: true, summary: `互动量刷新任务「${task.title ?? "未命名"}」${label}了。` };
+    return {
+      terminal: true,
+      outcome: status === "failed" ? "failed" : "cancelled",
+      summary: `互动量刷新任务「${task.title ?? "未命名"}」${label}了。`,
+    };
   }
   if (status !== "done") {
-    return { terminal: false, summary: "" };
+    return { terminal: false, active: status === "pending" || status === "running", summary: "" };
   }
 
   const records = await getJson(config, "/link-data-crawler/fetch-records", { uuid }, apiKey);

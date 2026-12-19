@@ -43,6 +43,7 @@ Docs: https://docs.openclaw.ai
 - WeChat group push: support cloud administration through a leading-v2.0 task bridge with outbound polling, dedicated RabbitMQ wakeups, durable result delivery, and recovery without repeating uncertain group creation.
 
 - Full-text search: default omitted `reduceNoise` to all content categories (`0`) while preserving explicit normal, noise, and recommended category filters.
+- Leading v2/schedules: persist real per-run progress and heartbeats for the workbench, keep report metadata aligned with queue admission, and send private refresh hints after committed progress and report writes.
 
 ### Fixes
 

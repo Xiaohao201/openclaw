@@ -35,6 +35,35 @@ const to = { sessionKey: "agent:rabbitmq-1749:rabbitmq:1749:session_9_z" };
 afterEach(() => vi.clearAllMocks());
 
 describe("DbHistoryTransport", () => {
+  it("refreshes only after the scheduled report commits and tolerates refresh failure", async () => {
+    const refresh = vi.fn(async () => {
+      expect(mockInsert).toHaveBeenCalledOnce();
+      throw new Error("offline");
+    });
+    const scheduled = {
+      ...note,
+      schedule: { taskId: "test-task", runId: "test-run", firedAt: 10 },
+    };
+    expect(await new DbHistoryTransport(db, undefined, refresh).deliver(scheduled, to)).toEqual({
+      ok: true,
+    });
+    expect(refresh).toHaveBeenCalledWith(note.uid);
+    mockInsert.mockRejectedValueOnce(new Error("DB offline"));
+    refresh.mockClear();
+    await expect(
+      new DbHistoryTransport(db, undefined, refresh).deliver(scheduled, to),
+    ).rejects.toThrow("DB offline");
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("does not create a report from an empty scheduled body", async () => {
+    const result = await new DbHistoryTransport(db).deliver(
+      { ...note, body: "  ", schedule: { taskId: "test-task", runId: "test-run", firedAt: 10 } },
+      to,
+    );
+    expect(result.ok).toBe(false);
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
   it("inserts an assistant-only history row for the session", async () => {
     const res = await new DbHistoryTransport(db).deliver(note, to);
 
