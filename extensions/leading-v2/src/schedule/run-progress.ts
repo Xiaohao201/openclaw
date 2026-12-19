@@ -1,40 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { PluginLogger } from "../../api.js";
+import type {
+  ProgressStage,
+  RunIdentity,
+  ProgressSnapshot,
+  RunProgress,
+} from "./run-progress-types.js";
 import type { ScheduledTask } from "./types.js";
 
-export type ProgressStage =
-  | "queued"
-  | "started"
-  | "collecting"
-  | "analyzing"
-  | "writing"
-  | "exporting"
-  | "tool"
-  | "tool_done"
-  | "generated"
-  | "failed"
-  | "cancelled";
-
-export type RunIdentity = { taskId: string; runId: string; firedAt: number };
-export type ProgressSnapshot = {
-  uid: string;
-  task_id: string;
-  run_id: string;
-  scheduled_ms: number;
-  fired_ms: number;
-  updated_ms: number;
-  steps: { stage: ProgressStage; at: number }[];
-  revision: number;
-  writer_id: string;
-  closed: boolean;
-};
-
-export interface RunProgress {
-  readonly identity: RunIdentity;
-  stage(stage: ProgressStage, eventId?: string): void;
-  heartbeat(): void;
-  finish(): void;
-}
+export type {
+  ProgressStage,
+  RunIdentity,
+  ProgressSnapshot,
+  RunProgress,
+} from "./run-progress-types.js";
 
 export type ProgressSink = {
   write: (snapshot: ProgressSnapshot) => Promise<void>;
