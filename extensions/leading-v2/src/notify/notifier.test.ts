@@ -52,6 +52,40 @@ function makeNotifier(
 }
 
 describe("CompletionNotifier.tick", () => {
+  it("does not report or deliver a poll response after losing the service owner", async () => {
+    let complete: ((value: { terminal: boolean; summary: string }) => void) | undefined;
+    const adapter = vi.fn<PollAdapter>(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    );
+    const { registry, notifier, deliver } = makeNotifier(adapter);
+    registry.add(task());
+    const polling = notifier.tick();
+    await vi.waitFor(() => expect(adapter).toHaveBeenCalledOnce());
+    notifier.stop();
+    complete!({ terminal: true, summary: "late result" });
+    await polling;
+    expect(deliver).not.toHaveBeenCalled();
+    expect(registry.all()).toHaveLength(1);
+  });
+  it.each(["failed", "cancelled"] as const)(
+    "does not deliver a scheduled %s receipt as a report",
+    async (outcome) => {
+      const { registry, notifier, deliver } = makeNotifier(
+        vi.fn().mockResolvedValue({
+          terminal: true,
+          outcome,
+          summary: "backend failure receipt",
+        }),
+      );
+      registry.add(task({ schedule: { taskId: "test-task", runId: "test-run", firedAt: 1 } }));
+      await notifier.tick();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(registry.all()).toHaveLength(0);
+    },
+  );
   it("delivers and removes the task when the adapter reports terminal", async () => {
     const adapter: PollAdapter = vi
       .fn()

@@ -1,4 +1,5 @@
 import type { DeliveryTarget } from "../notify/types.js";
+import type { RunIdentity, RunProgress } from "./run-progress.js";
 
 /** When a scheduled task fires. v1: daily / weekly / fixed interval. */
 export type Schedule =
@@ -28,5 +29,15 @@ export interface ScheduledTask {
 /** Runs one scheduled action. Returns ok + an optional note for logging. */
 export type ActionRunner = (
   task: ScheduledTask,
-  execution?: { lane: string; signal?: AbortSignal },
-) => Promise<{ ok: boolean; note?: string; code?: "cancelled" | "execution_timeout" }>;
+  execution?: {
+    lane: string;
+    signal?: AbortSignal;
+    identity?: RunIdentity;
+    progress?: RunProgress;
+  },
+) => Promise<{
+  ok: boolean;
+  note?: string;
+  code?: "cancelled" | "execution_timeout";
+  deferred?: boolean;
+}>;

@@ -147,8 +147,9 @@ enable scheduling in multiple replicas or overlap old/new owners during a rollou
 Stop the old owner and let accepted runs settle before starting its replacement.
 Deploying multiple schedulers safely requires a separate lease/fencing design.
 
-No database migration is required. User-visible schedule rows keep the existing
-schema. Frontend presentation of the new outcome categories is not changed here.
+Schedule rows keep their existing schema. Optional workbench progress reporting
+requires the separate table described in [SCHEDULE_PROGRESS.md](SCHEDULE_PROGRESS.md).
+Frontend presentation remains owned by the workbench.
 
 ## Investigating outcomes
 

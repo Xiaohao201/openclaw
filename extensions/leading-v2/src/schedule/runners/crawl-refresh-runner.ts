@@ -16,7 +16,9 @@ export function makeCrawlRefreshRunner(
   resolver: ApiKeyResolver,
   registry: PendingTaskRegistry,
 ): ActionRunner {
-  return async (task: ScheduledTask) => {
+  return async (task: ScheduledTask, execution) => {
+    execution?.progress?.stage("started");
+    execution?.progress?.stage("tool");
     const result = await submitCrawlRefresh({
       config,
       resolver,
@@ -28,8 +30,12 @@ export function makeCrawlRefreshRunner(
         mercureTopic: task.mercureTopic,
         delivery: task.delivery,
         ttlMs: NOTIFY_TTL_MS,
+        schedule: execution?.identity,
       },
     });
-    return result.ok ? { ok: true, note: result.uuid } : { ok: false, note: result.error };
+    execution?.progress?.stage("tool_done");
+    return result.ok
+      ? { ok: true, note: result.uuid, deferred: true }
+      : { ok: false, note: result.error };
   };
 }

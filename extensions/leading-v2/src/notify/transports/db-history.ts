@@ -19,9 +19,13 @@ export class DbHistoryTransport implements NotificationTransport {
   constructor(
     private readonly db: MySqlConfig,
     private readonly logger?: PluginLogger,
+    private readonly refreshSchedule?: (uid: string) => Promise<unknown>,
   ) {}
 
   async deliver(n: Notification, to: NotifyAddressing): Promise<{ ok: boolean; note?: string }> {
+    if (n.schedule && !n.body.trim()) {
+      return { ok: false, note: "empty scheduled report" };
+    }
     const sessionId = sessionIdFromKey(to.sessionKey);
     if (!sessionId) {
       return { ok: false, note: "no session id in sessionKey" };
@@ -39,6 +43,13 @@ export class DbHistoryTransport implements NotificationTransport {
       },
       this.logger,
     );
+    if (n.schedule) {
+      try {
+        await this.refreshSchedule?.(n.uid);
+      } catch {
+        this.logger?.warn("[LEADING_V2_SCHED] Report committed; refresh notification failed");
+      }
+    }
     return { ok: true };
   }
 }

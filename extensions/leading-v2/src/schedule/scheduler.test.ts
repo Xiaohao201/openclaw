@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginLogger } from "../../api.js";
+import { ScheduleProgress, type ProgressSnapshot } from "./run-progress.js";
 import { ScheduleStore } from "./schedule-store.js";
 import { Scheduler, type ScheduleEvent } from "./scheduler.js";
 import type { ActionRunner, ScheduledTask } from "./types.js";
@@ -27,6 +28,42 @@ function task(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
 }
 
 describe("Scheduler.tick", () => {
+  it("preserves the admitted due time and identity through queueing, runner and cancellation", async () => {
+    const now = Date.now();
+    const store = new ScheduleStore();
+    store.add(task({ nextRunAt: now - 1000 }));
+    const rows: ProgressSnapshot[] = [];
+    const progress = new ScheduleProgress(
+      {
+        write: async (row) => {
+          rows.push(row);
+        },
+        refresh: async () => {},
+      },
+      logger,
+    );
+    const events: ScheduleEvent[] = [];
+    const runner = vi.fn<ActionRunner>(async (_task, execution) => {
+      expect(execution?.identity).toEqual(execution?.progress?.identity);
+      return { ok: false, code: "cancelled" };
+    });
+    const sched = new Scheduler({
+      store,
+      runners: { crawl_refresh_create: runner },
+      logger,
+      progress,
+      onEvent: (event) => events.push(event),
+    });
+    await sched.tick(now);
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.outcome === "cancelled")).toBe(true),
+    );
+    await sched.stop();
+    await progress.stop();
+    expect(rows.at(-1)).toMatchObject({ scheduled_ms: now - 1000, fired_ms: now, closed: true });
+    expect(new Set(events.map((event) => event.runId)).size).toBe(1);
+    expect(rows.at(-1)?.steps.map((step) => step.stage)).toEqual(["queued", "cancelled"]);
+  });
   it("admits different users before filling their second waiting positions", async () => {
     const store = new ScheduleStore();
     const now = Date.now();

@@ -53,11 +53,15 @@ export class Notifier {
   /** Returns true if at least one transport accepted the notification. */
   async notify(n: Notification, to: NotifyAddressing): Promise<boolean> {
     let anyOk = false;
+    let historyOk = false;
     for (const transport of this.transports) {
       try {
         const result = await transport.deliver(n, to);
         if (result.ok) {
           anyOk = true;
+          if (transport.id === "db-history") {
+            historyOk = true;
+          }
         } else {
           this.logger?.warn(
             `[LEADING_V2_NOTIFY] transport ${transport.id} skipped: ${result.note ?? "?"}`,
@@ -69,6 +73,8 @@ export class Notifier {
         );
       }
     }
-    return anyOk;
+    return n.schedule && this.transports.some((transport) => transport.id === "db-history")
+      ? historyOk
+      : anyOk;
   }
 }

@@ -6,6 +6,8 @@ import type { ScheduleRunMetadata } from "../../notify/history-row.js";
 import { insertHistoryRow, sessionIdFromKey } from "../../notify/history-row.js";
 import { collectTurnUsage, formatUsage, markUsageOutcome } from "../../notify/usage.js";
 import type { TurnUsageRecord } from "../../notify/usage.js";
+import { observeAgentProgress } from "../agent-progress.js";
+import type { RunProgress } from "../run-progress.js";
 import type { ScheduledTask } from "../types.js";
 import type { ActionRunnerDeps, ScheduleActionType } from "./types.js";
 
@@ -24,6 +26,7 @@ async function waitUntilSettled(
     deadline: number;
     signal?: AbortSignal;
     abortRun?: ActionRunnerDeps["abortRun"];
+    progress?: RunProgress;
   },
 ) {
   let stopped: "cancelled" | "execution_timeout" | undefined;
@@ -46,6 +49,9 @@ async function waitUntilSettled(
     }
     try {
       const result = await subagent.waitForRun({ runId, timeoutMs: WAIT_WINDOW_MS });
+      if (!stopped) {
+        control.progress?.heartbeat();
+      }
       if (
         result.status !== "timeout" ||
         (typeof result.endedAt === "number" && Number.isFinite(result.endedAt))
@@ -77,7 +83,7 @@ function lastAssistantText(messages: unknown[]): string {
       continue;
     }
     const c = m.content;
-    if (typeof c === "string" && c.trim()) {
+    if (typeof c === "string") {
       return c.trim();
     }
     if (Array.isArray(c)) {
@@ -85,10 +91,9 @@ function lastAssistantText(messages: unknown[]): string {
         .map((b) => (b as { text?: string }).text ?? "")
         .join("")
         .trim();
-      if (text) {
-        return text;
-      }
+      return text;
     }
+    return "";
   }
   return "";
 }
@@ -130,8 +135,13 @@ export const agentPromptAction: ScheduleActionType = {
       }
       // Derived session: keeps scheduled turns off the user's live chat session.
       const sessionKey = `${task.sessionKey}:sched`;
-      const firedAt = Date.now();
-      const schedule: ScheduleRunMetadata = { taskId: task.id, runId: null, firedAt };
+      const dispatchedAt = Date.now();
+      const firedAt = execution?.identity?.firedAt ?? dispatchedAt;
+      const schedule: ScheduleRunMetadata = execution?.identity ?? {
+        taskId: task.id,
+        runId: null,
+        firedAt,
+      };
       // Token/cost accounting window. A scheduled run bills the same as a chat
       // turn — it is a full agent turn with the full toolset — but no chat
       // pipeline is watching it, so this action bills itself. Opened BEFORE the
@@ -141,7 +151,7 @@ export const agentPromptAction: ScheduleActionType = {
         ? {
             sessionKey,
             agentId: agentIdFromSessionKey(task.sessionKey, task.uid),
-            sinceMs: firedAt,
+            sinceMs: dispatchedAt,
             policy: usagePolicy,
             config: appConfig,
             logger,
@@ -193,24 +203,33 @@ export const agentPromptAction: ScheduleActionType = {
       };
       const creditRun = await openCreditRun(
         task.uid,
-        `schedule:${task.id}:${firedAt}`,
+        `schedule:${task.id}:${schedule.runId ?? firedAt}`,
         logger,
         execution?.signal,
       );
       let creditRunStarted = false;
       let creditRunSettled = false;
+      const observer = observeAgentProgress(deps.events, sessionKey, execution?.progress);
       const readCreditCost = async (final = false) => {
-        if (!creditRunStarted) return 0;
-        if (!billing || billing.policy.currency !== "CNY")
+        if (!creditRunStarted) {
+          return 0;
+        }
+        if (!billing || billing.policy.currency !== "CNY") {
           throw new Error("Usage policy unavailable");
+        }
         const usage = await collectSessionTurnUsage(billing);
-        if (usage.missingCost) throw new Error("Model pricing unavailable");
-        if (final && usage.calls <= 0) throw new Error("Final usage unavailable");
+        if (usage.missingCost) {
+          throw new Error("Model pricing unavailable");
+        }
+        if (final && usage.calls <= 0) {
+          throw new Error("Final usage unavailable");
+        }
         return convertSessionTurnCost(usage, billing.policy).total;
       };
       try {
-        if (creditRun && (!billing || usagePolicy?.currency !== "CNY"))
+        if (creditRun && (!billing || usagePolicy?.currency !== "CNY")) {
           throw new Error("CNY billing policy required");
+        }
         creditRunStarted = true;
         creditRun?.monitor(readCreditCost, () => deps.abortRun?.(sessionKey));
         const { runId } = await subagent.run({
@@ -218,14 +237,19 @@ export const agentPromptAction: ScheduleActionType = {
           message: `[scheduled-task][userId:${task.uid}] ${instruction}`,
           deliver: false,
           lane: execution?.lane ?? "leading-v2-schedule-0",
+          ...(execution?.identity ? { idempotencyKey: execution.identity.runId } : {}),
         });
-        schedule.runId = runId;
+        if (!execution?.identity) {
+          schedule.runId = runId;
+        }
+        observer.bind(runId);
         logger.info(`[LEADING_V2_SCHED] task ${task.id} started run ${runId}`);
         const { result: wait, stopped } = await waitUntilSettled(subagent, runId, task.id, logger, {
           sessionKey,
-          deadline: firedAt + (deps.executionTimeoutMs ?? EXECUTION_TIMEOUT_MS),
+          deadline: dispatchedAt + (deps.executionTimeoutMs ?? EXECUTION_TIMEOUT_MS),
           signal: execution?.signal,
           abortRun: deps.abortRun,
+          progress: execution?.progress,
         });
         creditRunSettled = true;
         if (stopped) {
@@ -250,9 +274,10 @@ export const agentPromptAction: ScheduleActionType = {
           await billUnattended("empty-reply", usage);
           return { ok: false, note: "empty agent response" };
         }
+        execution?.progress?.stage("generated");
         const ok = await deliver(
           {
-            id: `schedule:${task.id}:${firedAt}`, // dedupe per fire
+            id: `schedule:${task.id}:${schedule.runId ?? firedAt}`, // dedupe per run
             uid: task.uid,
             category: "scheduled",
             schedule,
@@ -285,11 +310,12 @@ export const agentPromptAction: ScheduleActionType = {
         await billUnattended("error");
         return { ok: false, note: String(error) };
       } finally {
+        observer.stop();
         if (creditRun) {
           try {
-            if (!creditRunStarted || creditRunSettled)
+            if (!creditRunStarted || creditRunSettled) {
               await creditRun.settle(() => readCreditCost(true));
-            else {
+            } else {
               creditRun.retain();
               logger.warn("[CREDITS] Scheduled termination unknown; reservation retained");
             }

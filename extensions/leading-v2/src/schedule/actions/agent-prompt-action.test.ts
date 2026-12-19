@@ -115,6 +115,47 @@ describe("agentPromptAction.validate", () => {
 });
 
 describe("agentPromptAction runner", () => {
+  it("carries the admitted run identity through runtime dispatch, generated and delivery", async () => {
+    const subagent = makeSubagent("test report");
+    const identity = { taskId: "t1", runId: "admitted-run", firedAt: 100 };
+    const stages: string[] = [];
+    const deliver = vi.fn(async (notification) => {
+      expect(stages).toEqual(["generated"]);
+      expect(notification.schedule).toEqual(identity);
+      return true;
+    });
+    const result = await agentPromptAction.makeRunner(deps({ subagent, deliver }))(task(), {
+      lane: "test",
+      identity,
+      progress: {
+        identity,
+        stage: (stage) => {
+          stages.push(stage);
+        },
+        heartbeat() {},
+        finish() {},
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(subagent.run).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: "admitted-run" }),
+    );
+  });
+
+  it("does not reuse an older report when the latest assistant response is empty", async () => {
+    const subagent = makeSubagent("");
+    vi.mocked(subagent.getSessionMessages).mockResolvedValue({
+      messages: [
+        { role: "assistant", content: "old report" },
+        { role: "assistant", content: "" },
+      ],
+    });
+    const deliver = vi.fn(async () => true);
+    expect((await agentPromptAction.makeRunner(deps({ subagent, deliver }))(task())).ok).toBe(
+      false,
+    );
+    expect(deliver).not.toHaveBeenCalled();
+  });
   it("validates links against upload evidence beyond the last five messages before fanout", async () => {
     const url = "https://oss.ibtai.com/ibtai/assistant-agent/outputs/2026/10/27/123_abcd.xlsx";
     const wrong = url.replace("2026/10/27", "2026-10-27");
