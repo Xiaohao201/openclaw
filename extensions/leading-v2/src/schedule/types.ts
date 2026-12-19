@@ -1,5 +1,5 @@
 import type { DeliveryTarget } from "../notify/types.js";
-import type { RunIdentity, RunProgress } from "./run-progress.js";
+import type { RunIdentity, RunProgress } from "./run-progress-types.js";
 
 /** When a scheduled task fires. v1: daily / weekly / fixed interval. */
 export type Schedule =
