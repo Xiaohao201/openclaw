@@ -30,6 +30,16 @@ On cancellation, the consumer releases the conversation queue independently of
 backend cleanup. Output dispatch checks the turn's cancellation signal; ordinary
 response and completion writes also check durable cancellation intent in SQL.
 Frontend filtering by history ID remains necessary for already dispatched events.
+
+Live delivery on the shared user Mercure topic is not conversation isolation.
+Completion notifications include the originating `sessionId`; notices without
+one belong in a global notification surface, never the currently open chat.
+Report tasks persist `sessionId` and `historyId` alongside their `taskId`, and
+every `report_*`/`report` event carries that identity. A frontend must match the
+session and history row before binding the task, including after reconnects.
+Legacy unscoped report events cannot bind a live card; their durable history
+remains available. Deploy the frontend and both report publishers together.
+
 New tool calls from canceled or orphaned isolated executions are blocked. Writes
 and edits are scoped to a per-turn output directory, and `exec` defaults to that
 directory. These checks are not an OS sandbox: an already running shell command

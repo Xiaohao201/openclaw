@@ -83,6 +83,8 @@ export class DownloadManager {
      * instead of only the "正在生成中..." ack.
      */
     historyId?: number;
+    /** Original chat window; persisted with the task for every report event. */
+    sessionId?: string;
   }): Promise<number> {
     const pool = await this.getPool();
     const now = new Date();
@@ -127,6 +129,7 @@ export class DownloadManager {
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(params.templateId ? { templateId: params.templateId } : {}),
       ...(params.historyId ? { historyId: params.historyId } : {}),
+      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
     });
     const ip = "";
     const status = "Pending";

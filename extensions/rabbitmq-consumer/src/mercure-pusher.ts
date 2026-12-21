@@ -5,6 +5,8 @@ import { normalizeChineseProseQuotes, stripInternalRefs } from "./sanitize-outpu
 import type { ActivityStep } from "./tool-activity.js";
 import type { Citation, MercureConfig } from "./types.js";
 
+export type ReportDelivery = { sessionId: string; historyId: number };
+
 /** Narrow event surface shared by the real Mercure client and local debug recorder. */
 export interface MercureEventPusher {
   pushBrowserAssistance?(
@@ -17,7 +19,7 @@ export interface MercureEventPusher {
   pushStep(topic: string, step: ActivityStep, historyId?: number): Promise<boolean>;
   pushCitations(topic: string, citations: Citation[], historyId?: number): Promise<boolean>;
   pushDone(topic: string, historyId?: number): Promise<boolean>;
-  pushReportCreated(topic: string, taskId: number): Promise<boolean>;
+  pushReportCreated(topic: string, taskId: number, delivery?: ReportDelivery): Promise<boolean>;
   pushError(topic: string, error: string, historyId?: number): Promise<boolean>;
 }
 
@@ -149,8 +151,12 @@ export class MercurePusher implements MercureEventPusher {
    * card immediately; later `report_text`/`report`/`report_done` events from
    * the report-generator carry the same taskId and update that card in place.
    */
-  async pushReportCreated(topic: string, taskId: number): Promise<boolean> {
-    return this.sendToMercure(topic, { type: "report_created", taskId });
+  async pushReportCreated(
+    topic: string,
+    taskId: number,
+    delivery?: ReportDelivery,
+  ): Promise<boolean> {
+    return this.sendToMercure(topic, { type: "report_created", taskId, ...delivery });
   }
 
   /** Push an error signal, tagged with the chat turn. */

@@ -8,6 +8,7 @@ import { EmailSender } from "./src/email-sender.js";
 import { FeedCollector } from "./src/feed-collector.js";
 import { ReportGenerator } from "./src/generator.js";
 import { MercurePusher, StreamingMercurePusher } from "./src/mercure-pusher.js";
+import { resolveReportDelivery } from "./src/report-delivery.js";
 import { ReportHistoryWriter, type ReportStep } from "./src/report-history-writer.js";
 import { resolveSmtpConfig } from "./src/smtp-config.js";
 import { TaskListener } from "./src/task-listener.js";
@@ -203,7 +204,14 @@ export default definePluginEntry({
           // rabbitmq-consumer; legacy tasks fall back to prefed-data mode).
           const agentId =
             typeof params.agentId === "string" && params.agentId ? params.agentId : undefined;
-          const streamPusher = new StreamingMercurePusher(mercurePusher, streamTopic, task.id);
+          const reportDelivery = resolveReportDelivery(params);
+          const streamPusher = new StreamingMercurePusher(
+            mercurePusher,
+            streamTopic,
+            task.id,
+            80,
+            reportDelivery,
+          );
           const reportHistoryId = Number(params.historyId) || 0;
           const cancellation = new AbortController();
           let cancellationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -238,6 +246,7 @@ export default definePluginEntry({
             streamTopic,
             "已接到报告任务，正在准备数据…",
             task.id,
+            reportDelivery,
           );
 
           try {
@@ -344,13 +353,18 @@ export default definePluginEntry({
                 // Transient status lines for the tool phase (no text deltas
                 // flow then). Fire-and-forget: never blocks generation.
                 onActivity: (message) => {
-                  void mercurePusher.pushReportProgress(streamTopic, message, task.id);
+                  void mercurePusher.pushReportProgress(
+                    streamTopic,
+                    message,
+                    task.id,
+                    reportDelivery,
+                  );
                 },
                 // Structured timeline steps for the report card's "工作过程"
                 // panel. Fire-and-forget: never blocks generation.
                 onStep: (step) => {
                   recordReportStep(step);
-                  void mercurePusher.pushReportStep(streamTopic, step, task.id);
+                  void mercurePusher.pushReportStep(streamTopic, step, task.id, reportDelivery);
                 },
               },
               logger,
@@ -407,6 +421,7 @@ export default definePluginEntry({
               content: report.content,
               userId: String(task.uid),
               taskId: task.id,
+              delivery: reportDelivery,
               // Chat-initiated tasks carry the frontend's subscription topic
               // in params.mercureTopic (= streamTopic); deliver the final
               // report there. Legacy tasks keep the user/<uid> fallback.
@@ -415,7 +430,7 @@ export default definePluginEntry({
                   ? streamTopic
                   : undefined,
             });
-            await mercurePusher.pushReportDone(streamTopic, task.id);
+            await mercurePusher.pushReportDone(streamTopic, task.id, reportDelivery);
 
             // Resolve at delivery time so subscription and sender changes take
             // effect without restarting the report worker.
@@ -463,7 +478,7 @@ export default definePluginEntry({
             await streamPusher.pushError(
               cancellation.signal.aborted ? "报告已停止。" : "报告生成失败，请稍后重试。",
             );
-            await mercurePusher.pushReportDone(streamTopic, task.id);
+            await mercurePusher.pushReportDone(streamTopic, task.id, reportDelivery);
           } finally {
             finished = true;
             if (cancellationTimer) {

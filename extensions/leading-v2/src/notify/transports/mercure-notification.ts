@@ -1,3 +1,4 @@
+import { sessionIdFromKey } from "../history-row.js";
 import type { MercurePusher } from "../mercure.js";
 import type { Notification, NotificationTransport, NotifyAddressing } from "../notification.js";
 
@@ -16,12 +17,14 @@ export class MercureNotificationTransport implements NotificationTransport {
     if (!topic) {
       return { ok: false, note: "no mercure topic for user" };
     }
+    const sessionId = sessionIdFromKey(to.sessionKey);
     const ok = await this.pusher.sendNotification(topic, {
       id: n.id,
       category: n.category,
       level: n.level,
       title: n.title,
       body: n.body,
+      ...(sessionId ? { sessionId } : {}),
       ...(n.link ? { link: n.link } : {}),
       ts: n.ts,
     });
