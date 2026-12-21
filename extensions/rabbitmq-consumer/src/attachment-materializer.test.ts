@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig, PluginLogger } from "../api.js";
 import { materializeAttachments } from "./attachment-materializer.js";
+import type { AttachmentRef } from "./types.js";
 
 describe("materializeAttachments Unicode paths", () => {
   const roots: string[] = [];
@@ -11,6 +12,45 @@ describe("materializeAttachments Unicode paths", () => {
   afterEach(async () => {
     vi.unstubAllGlobals();
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+  });
+
+  it("stores all ten originals from the 22950 routing regression without interpreting their text", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "rabbitmq-attachment-routing-"));
+    roots.push(root);
+    const workspace = path.join(root, "user-workspace");
+    const attachments: AttachmentRef[] = Array.from({ length: 10 }, (_, index) => ({
+      fileId: `test-${index}`,
+      filename: `测试表格${index + 1}.xlsx`,
+      ext: "xlsx",
+      kind: "spreadsheet",
+      storage: "oss",
+      ref: `https://oss.example.test/test-${index}.xlsx`,
+    }));
+    const originals = new Map(
+      attachments.map((attachment, index) => [
+        attachment.ref,
+        new TextEncoder().encode(`PK\u0003\u0004original-${index}\u0000播放:12377`),
+      ]),
+    );
+    const fetchMock = vi.fn(
+      async (url: string) => new Response(originals.get(url), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    const result = await materializeAttachments(
+      attachments,
+      "rabbitmq-test",
+      { agents: { list: [{ id: "rabbitmq-test", workspace }] } } as OpenClawConfig,
+      logger,
+    );
+    expect(result).toHaveLength(10);
+    expect(fetchMock).toHaveBeenCalledTimes(10);
+    expect(logger.warn).not.toHaveBeenCalled();
+    for (const [index, file] of result.entries()) {
+      expect(file.workspacePath).toBe(`uploads/test-${index}-测试表格${index + 1}.xlsx`);
+      const bytes = await readFile(path.join(workspace, file.workspacePath));
+      expect(bytes).toEqual(Buffer.from(originals.get(attachments[index].ref)!));
+    }
   });
 
   it("keeps Chinese workspace and attachment names intact", async () => {
