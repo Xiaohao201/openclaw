@@ -2262,6 +2262,21 @@ describe("processChatMessage", () => {
     expect(resolve).toHaveBeenCalledWith(7, USER_ID, logger);
     // The report is still created, with the template's period/id and resolved topic.
     expect(createReportTask).toHaveBeenCalledTimes(1);
+    expect(createReportTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        historyId: 1,
+      }),
+    );
+    const reportCreated = vi
+      .mocked(fetch)
+      .mock.calls.map(([, init]) =>
+        JSON.parse(
+          new URLSearchParams(typeof init?.body === "string" ? init.body : "").get("data") ?? "{}",
+        ),
+      )
+      .find((event) => event.type === "report_created");
+    expect(reportCreated).toMatchObject({ sessionId: SESSION_ID, historyId: 1, taskId: 123 });
     const taskArg = createReportTask.mock.calls[0][0] as unknown as {
       period: string;
       templateId?: number;

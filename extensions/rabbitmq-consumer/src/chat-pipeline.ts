@@ -318,6 +318,7 @@ interface EnqueueReportTaskArgs {
   templateId: number;
   chatMsg: ChatMessage;
   mercure: MercureEventPusher;
+  sessionId: string;
   mercureTopic: string;
   downloadManager: DownloadManager;
   feedCounter: FeedCounter | undefined;
@@ -368,6 +369,7 @@ async function enqueueReportTask(args: EnqueueReportTaskArgs): Promise<number> {
     // Originating history row, so the report-generator can write the finished
     // report back into it (metadata.report) for the lobster history view.
     historyId: chatMsg.historyId,
+    sessionId: args.sessionId,
     // Same per-user agent the chat runs under, so the report subagent
     // inherits its workspace, DB skills, and schema knowledge.
     agentId: `rabbitmq-${chatMsg.userId}`,
@@ -377,7 +379,10 @@ async function enqueueReportTask(args: EnqueueReportTaskArgs): Promise<number> {
 
   // Let the frontend open a report card for this taskId right away; progress
   // (`report_text`) and the final `report` event will target the same card.
-  await mercure.pushReportCreated(mercureTopic, taskId);
+  await mercure.pushReportCreated(mercureTopic, taskId, {
+    sessionId: args.sessionId,
+    historyId: chatMsg.historyId,
+  });
 
   // Notify the report-generator so it starts immediately instead of waiting
   // for its fallback poll cycle. Publish failure is tolerated: the poller picks
@@ -1805,6 +1810,7 @@ export async function processChatMessage(
             templateId: pendingReport.tpl.id,
             chatMsg,
             mercure,
+            sessionId,
             mercureTopic,
             downloadManager,
             feedCounter,

@@ -62,6 +62,22 @@ describe("Notifier", () => {
 });
 
 describe("MercureNotificationTransport", () => {
+  it.each(["", ":turn:101", ":turn:101:sched"])(
+    "preserves the originating conversation for notification delivery (%s)",
+    async (suffix) => {
+      const sendNotification = vi.fn().mockResolvedValue(true);
+      const pusher = { sendNotification } as unknown as MercurePusher;
+      await new MercureNotificationTransport(pusher).deliver(note, {
+        mercureTopic: "lobster/user/1749",
+        sessionKey: `agent:rabbitmq-1749:rabbitmq:1749:session_window_a${suffix}`,
+      });
+      expect(sendNotification).toHaveBeenCalledWith(
+        "lobster/user/1749",
+        expect.objectContaining({ sessionId: "session_window_a" }),
+      );
+    },
+  );
+
   it("publishes a notification with mapped fields when a topic is present", async () => {
     const sendNotification = vi.fn().mockResolvedValue(true);
     const pusher = { sendNotification } as unknown as MercurePusher;

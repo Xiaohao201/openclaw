@@ -1,9 +1,11 @@
 import type { PluginLogger } from "../api.js";
+import type { ReportDelivery } from "./report-delivery.js";
 import { normalizeChineseProseQuotes } from "./sanitize-output.js";
 import type { ActivityStep } from "./tool-activity.js";
 import type { MercureConfig } from "./types.js";
 
 interface PushOptions {
+  delivery?: ReportDelivery;
   topic: string;
   title: string;
   content: string;
@@ -77,6 +79,7 @@ export class MercurePusher {
       topic,
       type: "report",
       ...(taskId === undefined ? {} : { taskId }),
+      ...options.delivery,
     };
 
     // The final report must land on the SAME topic the frontend subscribed
@@ -91,8 +94,13 @@ export class MercurePusher {
    * so the frontend renders it into the report card keyed by taskId instead of
    * the chat bubble; chat `text` events stay untouched.
    */
-  async pushReportText(topic: string, content: string, taskId: number): Promise<boolean> {
-    return this.sendToMercure(topic, { type: "report_text", content, taskId });
+  async pushReportText(
+    topic: string,
+    content: string,
+    taskId: number,
+    delivery?: ReportDelivery,
+  ): Promise<boolean> {
+    return this.sendToMercure(topic, { type: "report_text", content, taskId, ...delivery });
   }
 
   /**
@@ -101,8 +109,13 @@ export class MercurePusher {
    * frontend shows it as a transient status on the report card instead of
    * appending it to the report body.
    */
-  async pushReportProgress(topic: string, content: string, taskId: number): Promise<boolean> {
-    return this.sendToMercure(topic, { type: "report_progress", content, taskId });
+  async pushReportProgress(
+    topic: string,
+    content: string,
+    taskId: number,
+    delivery?: ReportDelivery,
+  ): Promise<boolean> {
+    return this.sendToMercure(topic, { type: "report_progress", content, taskId, ...delivery });
   }
 
   /**
@@ -111,18 +124,28 @@ export class MercurePusher {
    * `report_step` so it lands on the card's step list, not the report body.
    * Carries only sanitized label/category — never tool args.
    */
-  async pushReportStep(topic: string, step: ActivityStep, taskId: number): Promise<boolean> {
-    return this.sendToMercure(topic, { type: "report_step", ...step, taskId });
+  async pushReportStep(
+    topic: string,
+    step: ActivityStep,
+    taskId: number,
+    delivery?: ReportDelivery,
+  ): Promise<boolean> {
+    return this.sendToMercure(topic, { type: "report_step", ...step, taskId, ...delivery });
   }
 
   /** Signal that the report progress stream for taskId is finished. */
-  async pushReportDone(topic: string, taskId: number): Promise<boolean> {
-    return this.sendToMercure(topic, { type: "report_done", taskId });
+  async pushReportDone(topic: string, taskId: number, delivery?: ReportDelivery): Promise<boolean> {
+    return this.sendToMercure(topic, { type: "report_done", taskId, ...delivery });
   }
 
   /** Push a report-generation error scoped to taskId. */
-  async pushReportError(topic: string, error: string, taskId: number): Promise<boolean> {
-    return this.sendToMercure(topic, { type: "report_error", error, taskId });
+  async pushReportError(
+    topic: string,
+    error: string,
+    taskId: number,
+    delivery?: ReportDelivery,
+  ): Promise<boolean> {
+    return this.sendToMercure(topic, { type: "report_error", error, taskId, ...delivery });
   }
 
   private async sendToMercure(topic: string, data: Record<string, unknown>): Promise<boolean> {
@@ -166,17 +189,25 @@ export class StreamingMercurePusher {
   private readonly topic: string;
   private readonly taskId: number;
   private readonly flushIntervalMs: number;
+  private readonly delivery?: ReportDelivery;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private fullText = "";
   private pushedLen = 0;
   /** Chains flushes so pushes always reach the hub in order. */
   private pending: Promise<void> = Promise.resolve();
 
-  constructor(pusher: MercurePusher, topic: string, taskId: number, flushIntervalMs = 80) {
+  constructor(
+    pusher: MercurePusher,
+    topic: string,
+    taskId: number,
+    flushIntervalMs = 80,
+    delivery?: ReportDelivery,
+  ) {
     this.pusher = pusher;
     this.topic = topic;
     this.taskId = taskId;
     this.flushIntervalMs = flushIntervalMs;
+    this.delivery = delivery;
   }
 
   /** Append a text delta from the LLM stream. */
@@ -211,7 +242,7 @@ export class StreamingMercurePusher {
     this.pushedLen += chunk.length;
     this.pending = this.pending.then(async () => {
       if (chunk) {
-        await this.pusher.pushReportText(this.topic, chunk, this.taskId);
+        await this.pusher.pushReportText(this.topic, chunk, this.taskId, this.delivery);
       }
     });
     await this.pending;
@@ -220,7 +251,7 @@ export class StreamingMercurePusher {
   /** Signal that the stream is done: flush remaining buffer + push done event. */
   async finish(): Promise<void> {
     await this.flush({ final: true });
-    await this.pusher.pushReportDone(this.topic, this.taskId);
+    await this.pusher.pushReportDone(this.topic, this.taskId, this.delivery);
   }
 
   /** Push an error after draining in-flight text pushes. */
@@ -228,7 +259,7 @@ export class StreamingMercurePusher {
     this.cancelTimer();
     this.pushedLen = this.fullText.length;
     await this.pending;
-    await this.pusher.pushReportError(this.topic, error, this.taskId);
+    await this.pusher.pushReportError(this.topic, error, this.taskId, this.delivery);
   }
 
   private scheduleFlush(): void {

@@ -533,7 +533,8 @@ function createEventRecorder(): { events: LocalDebugEvent[]; pusher: MercureEven
       pushCitations: async (_topic, citations: Citation[], historyId) =>
         await record(withHistory({ type: "citations", citations }, historyId)),
       pushDone: async (_topic, historyId) => await record(withHistory({ type: "done" }, historyId)),
-      pushReportCreated: async (_topic, taskId) => await record({ type: "report_created", taskId }),
+      pushReportCreated: async (_topic, taskId, delivery) =>
+        await record({ type: "report_created", taskId, ...delivery }),
       pushError: async (_topic, error, historyId) =>
         await record(withHistory({ type: "error", error }, historyId)),
     },
