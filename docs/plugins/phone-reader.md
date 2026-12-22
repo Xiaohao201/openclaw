@@ -74,7 +74,25 @@ on the phone attached to the Gateway. It uses the same ADB settings and device l
 as `phone_read`. It does not need the OpenClaw Android app or the WeChat bot channel.
 It requires an unsandboxed session with an owner sender.
 
-Enable `phone-reader` as above. Add `wechat_ui` to the intended agent's existing
+The Windows source deployment helper (`deploy-server.cmd`) runs the setup command
+below before restarting the Gateway. For other deployment methods, run it once
+after building, using the same account and configuration as the Gateway:
+
+```sh
+pnpm exec tsx extensions/phone-reader/configure-wechat.ts
+```
+
+Setup enables `phone-reader`, extends a nonempty plugin allowlist if present,
+and adds `wechat_ui` to the existing global `tools.allow` or `tools.alsoAllow`.
+It preserves ADB settings and per-agent policies, skips explicit disable or deny
+rules, and leaves an up-to-date configuration untouched. It never contacts the
+phone. Restart the Gateway after a manual change.
+
+To verify the loaded plugin, run `pnpm openclaw plugins inspect phone-reader`.
+Look for `Status: loaded` and `wechat_ui [optional]`. Use `/tools verbose` in
+the owner's session to check whether its effective policy permits the tool.
+
+For manual configuration, enable `phone-reader` as above. Add `wechat_ui` to the intended agent's existing
 tool allowlist, or merge it into `tools.alsoAllow` if no allowlist is in use.
 Allowing the whole plugin or `group:plugins` can also enable this tool for owners.
 Keep `phone_read` as the only allowed phone tool for read-only use.

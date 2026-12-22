@@ -43,6 +43,7 @@ async function createSandbox(): Promise<Sandbox> {
       'if "%DEPLOY_TEST_FAIL_COMMAND%"=="install" if "%~1"=="install" exit /b 22',
       'if "%DEPLOY_TEST_FAIL_COMMAND%"=="build" if "%~1"=="build" exit /b 23',
       'if "%DEPLOY_TEST_FAIL_COMMAND%"=="ui" if "%~1"=="ui:build" exit /b 24',
+      'if "%DEPLOY_TEST_FAIL_COMMAND%"=="setup" if "%~1 %~2"=="exec tsx" exit /b 26',
       "exit /b 0",
       "",
     ].join("\r\n"),
@@ -50,7 +51,7 @@ async function createSandbox(): Promise<Sandbox> {
   return { binDir, logPath, runDir, launcher };
 }
 
-function runDeploy(sandbox: Sandbox, failCommand?: "pull" | "install" | "build" | "ui") {
+function runDeploy(sandbox: Sandbox, failCommand?: "pull" | "install" | "build" | "ui" | "setup") {
   return spawnSync("cmd.exe", ["/d", "/c", sandbox.launcher], {
     cwd: sandbox.runDir,
     env: {
@@ -93,6 +94,7 @@ describe.skipIf(process.platform !== "win32")("deploy-server.cmd", () => {
       "install",
       "build",
       "ui:build",
+      "exec tsx extensions/phone-reader/configure-wechat.ts",
       "openclaw gateway restart",
     ]);
   });
@@ -102,6 +104,14 @@ describe.skipIf(process.platform !== "win32")("deploy-server.cmd", () => {
     const result = runDeploy(sandbox, "build");
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(23);
     expect(await readCommands(sandbox)).toEqual(["pull origin v1", "install", "build"]);
+  });
+
+  it("does not restart the gateway when phone setup fails", async () => {
+    const result = runDeploy(sandbox, "setup");
+    expect(result.status, result.stderr).toBe(26);
+    expect((await readCommands(sandbox)).at(-1)).toBe(
+      "exec tsx extensions/phone-reader/configure-wechat.ts",
+    );
   });
 
   it("uses UTF-8 and invokes pnpm directly instead of a managed-service script", async () => {
