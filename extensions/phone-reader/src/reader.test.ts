@@ -13,6 +13,106 @@ const activity = "mResumedActivity: ActivityRecord{abc com.xingin.xhs/.NoteDetai
 const xml =
   '<hierarchy><node package="com.xingin.xhs" text="测试笔记 &amp; 内容"/><node package="other.app" text="private"/></hierarchy>';
 
+const bridge =
+  "https://channels.weixin.qq.com/web/pages/commonFinderJsApi.html?api=openFinderView&feedId=export%2FAbC%2B12%3D&scene=1";
+const finder =
+  "mCurrentFocus=Window{123 u0 com.tencent.mm/.plugin.finder.feed.ui.FinderShareFeedRelUI}";
+const chat = "mCurrentFocus=Window{abc u0 com.tencent.mm/.ui.LauncherUI}";
+
+function channelsPhone(before: string, after: string, launch = "Status: ok") {
+  let started = false;
+  const release = vi.fn(async () => {});
+  const capture = vi.fn(async () => ({ path: "channels.png", hash: "one" }));
+  const run = vi.fn(async (args: string[]) => {
+    if (args[0] === "devices") {
+      return "test device";
+    }
+    const command = args[3];
+    if (command.startsWith("'am' 'start'")) {
+      started = true;
+      return launch;
+    }
+    if (command === "'dumpsys' 'window'") {
+      return started ? after : before;
+    }
+    if (command.startsWith("'cat'")) {
+      return '<hierarchy><node package="com.tencent.mm" text="视频号"/></hierarchy>';
+    }
+    return "";
+  });
+  const read = () =>
+    readPhone(
+      bridge,
+      { captureImages: true },
+      { run, capture, sleep: async () => {}, lock: async () => release },
+    );
+  return { read, run, capture, release };
+}
+
+describe("WeChat Channels links", () => {
+  it.each([
+    bridge,
+    "https://channels.weixin.qq.com/finder-preview/pages/sph?id=My_Code-1",
+    "https://channels.weixin.qq.com/finder-preview/pages/feed?id=export%2Fabc",
+    "https://weixin.qq.com/sph/My_Code-1?from=share",
+    "https://www.weixin.qq.com/sph/Test2",
+  ])("preserves the actual HTTPS link for WeChat: %s", (value) => {
+    expect(planNavigation(value, [])).toMatchObject({ uri: value, package: "com.tencent.mm" });
+  });
+
+  it.each([
+    bridge.replace(".com/", ".com.example.org/"),
+    bridge.replace("https:", "http:"),
+    bridge.replace("openFinderView", "otherApi"),
+    bridge + "&api=otherApi",
+    "https://channels.weixin.qq.com/finder-preview/pages/sph?id=",
+    "https://channels.weixin.qq.com/other",
+    "https://weixin.qq.com/sph/example/extra",
+    "https://weixin.qq.com/sph/%2Ftest",
+  ])("does not grant a default route to %s", (value) => {
+    expect(() => planNavigation(value, [])).toThrow("No phone app route");
+  });
+
+  it("preserves an explicitly configured alternative handler", () => {
+    expect(
+      planNavigation(bridge, [{ host: "channels.weixin.qq.com", package: "org.example.app" }])
+        .package,
+    ).toBe("org.example.app");
+  });
+
+  it("targets WeChat and reads a newly focused Finder page without claiming video identity", async () => {
+    const phone = channelsPhone(chat, finder);
+    expect(await phone.read()).toMatchObject({ text: "视频号", identityVerified: false });
+    expect(phone.run).toHaveBeenCalledWith([
+      "-s",
+      "test",
+      "shell",
+      `'am' 'start' '-W' '-a' 'android.intent.action.VIEW' '-d' '${bridge}' '-p' 'com.tencent.mm'`,
+    ]);
+    expect(phone.capture).toHaveBeenCalledOnce();
+    expect(phone.release).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [chat, chat, "Error: Activity not started, unable to resolve Intent"],
+    [chat, chat, "Status: ok"],
+    [chat, chat.replace("LauncherUI", "WebViewUI"), "Status: ok"],
+    [chat, finder.replace("FinderShareFeedRelUI", "FinderConversationUI"), "Status: ok"],
+    [finder, finder, "Status: ok"],
+    [chat, finder.replace("com.tencent.mm/", "com.tencent.mm.fake/"), "Status: ok"],
+    [chat, finder, "Warning: Activity not started, its current task has been brought to the front"],
+  ])("never reads a stale or unrelated screen (%s -> %s, %s)", async (before, after, launch) => {
+    const phone = channelsPhone(before, after, launch);
+    await expect(phone.read()).rejects.toMatchObject({
+      code: "wechat_open_required",
+      message: expect.stringContaining("wechat_ui"),
+    });
+    expect(phone.run.mock.calls.some(([args]) => args[3]?.includes("'uiautomator'"))).toBe(false);
+    expect(phone.capture).not.toHaveBeenCalled();
+    expect(phone.release).toHaveBeenCalledOnce();
+  });
+});
+
 describe("phone reader", () => {
   it.each([true, false])("checks window focus before capturing images: %s", async (focused) => {
     const run = vi.fn(async (args: string[]) => {

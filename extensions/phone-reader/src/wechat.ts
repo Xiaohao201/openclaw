@@ -1,9 +1,16 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { uiNodes, type Bounds } from "./gallery.js";
-import { acquirePhone, type Dependencies, PhoneError, type PhoneOptions } from "./reader.js";
+import {
+  acquirePhone,
+  type Dependencies,
+  PhoneError,
+  type PhoneOptions,
+  planNavigation,
+  WECHAT,
+  weChatWindow,
+} from "./reader.js";
 
-const WECHAT = "com.tencent.mm";
 const MAX_ELEMENTS = 160;
 const screenId = z.string().regex(/^[a-f0-9]{32}$/);
 const pixel = z.number().int().min(0).max(16000);
@@ -14,6 +21,7 @@ const observation = z.strictObject({
 const touch = { action: z.enum(["tap", "long_press"]), screenId };
 const request = z.union([
   observation,
+  z.strictObject({ action: z.literal("open_link"), screenId, url: z.string().min(1).max(8192) }),
   z.strictObject({ ...touch, ref: z.number().int().min(1).max(MAX_ELEMENTS) }),
   z.strictObject({ ...touch, x: pixel, y: pixel }),
   z.strictObject({ action: z.literal("back"), screenId }),
@@ -103,15 +111,14 @@ function readElements(xml: string) {
 }
 
 async function focusedWindow(phone: Phone) {
-  const dump = await phone.shell("dumpsys", "window");
-  const match = /mCurrentFocus=(Window\{[^\r\n}]*?\s([\w.]+)\/[^\r\n}]*\})/.exec(dump);
-  if (match?.[2] !== WECHAT) {
+  const window = weChatWindow(await phone.shell("dumpsys", "window"));
+  if (!window) {
     throw new PhoneError(
       "wrong_app",
       "WeChat does not own the focused window. Check the phone or use open.",
     );
   }
-  return match[1];
+  return window.id;
 }
 
 function changedScreen(): never {
@@ -153,14 +160,39 @@ function focusedEditor(ui: ReturnType<typeof readElements>) {
   return ui.elements.find((element) => element.editable && element.focused && !element.disabled);
 }
 
+function visibleLink(ui: ReturnType<typeof readElements>, url: string) {
+  // A truncated label can match a different URL prefix. Never tap a draft or a partial match.
+  const matches = ui.elements.filter((element) => element.text === url);
+  const target = matches[0];
+  if (
+    ui.truncated ||
+    matches.length !== 1 ||
+    !target?.clickable ||
+    target.editable ||
+    target.disabled
+  ) {
+    throw new PhoneError(
+      "invalid_target",
+      "Show one clickable, complete Channels URL in WeChat. Do not send a message to create a link.",
+    );
+  }
+  return target;
+}
+
 async function inputCommand(phone: Phone, action: Gesture, ui: ReturnType<typeof readElements>) {
   const { left, top, width, height } = ui.bounds;
   switch (action.action) {
     case "back":
       return ["input", "keyevent", "KEYCODE_BACK"];
+    case "open_link":
     case "tap":
     case "long_press": {
-      const target = "ref" in action ? ui.elements[action.ref - 1] : action;
+      const target =
+        action.action === "open_link"
+          ? visibleLink(ui, action.url)
+          : "ref" in action
+            ? ui.elements[action.ref - 1]
+            : action;
       if (
         !target ||
         ("disabled" in target && target.disabled) ||
@@ -175,9 +207,9 @@ async function inputCommand(phone: Phone, action: Gesture, ui: ReturnType<typeof
         );
       }
       const point = [String(target.x), String(target.y)];
-      return action.action === "tap"
-        ? ["input", "tap", ...point]
-        : ["input", "swipe", ...point, ...point, "700"];
+      return action.action === "long_press"
+        ? ["input", "swipe", ...point, ...point, "700"]
+        : ["input", "tap", ...point];
     }
     case "swipe": {
       const vertical = action.direction === "up" || action.direction === "down";
@@ -233,6 +265,12 @@ export async function operateWeChat(
   signal?: AbortSignal,
 ) {
   const action = request.parse(args);
+  if (
+    action.action === "open_link" &&
+    planNavigation(action.url, []).target !== "wechat-channels"
+  ) {
+    throw new PhoneError("unsupported_url", "Use the original HTTPS WeChat Channels link.");
+  }
   const phone = await acquirePhone(options, deps, signal);
   try {
     await phone.checkUnlocked();
@@ -271,6 +309,16 @@ export async function operateWeChat(
     }
     try {
       await phone.shell(...command);
+      if (action.action === "open_link") {
+        for (const delay of [2500, 1200, 1200, 1200]) {
+          await phone.pause(delay);
+          const next = weChatWindow(await phone.shell("dumpsys", "window"));
+          if (next?.feed && next.id !== window) {
+            return { ...(await observe(phone, false, next.id)), identityVerified: false };
+          }
+        }
+        throw new Error("No new Channels feed window.");
+      }
       await phone.pause(450);
       const next = await observe(phone);
       if (action.action === "type") {

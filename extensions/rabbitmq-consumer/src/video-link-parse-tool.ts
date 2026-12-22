@@ -139,7 +139,8 @@ function extractPublicVideoUrl(input: unknown): string | undefined {
   if (typeof input !== "string") {
     return undefined;
   }
-  const normalizedInput = input.trim();
+  // Chat clients can wrap a pasted URL in a Markdown link with the same label.
+  const normalizedInput = input.trim().replace(/^\[(https?:\/\/[^\s\]]+)\]\(\1\)$/u, "$1");
   const explicitMatch = normalizedInput.match(/https?:\/\/[^\s<>"']+/iu);
   const bareWechatMatch = explicitMatch
     ? undefined
@@ -222,8 +223,19 @@ function externalText(value: string | undefined): string | undefined {
     : undefined;
 }
 
-function safeFailure(error: string, code?: number) {
-  return jsonResult({ success: false, ...(code === undefined ? {} : { code }), error });
+function weChatShareLink(resolvedUrl: string) {
+  const url = new URL(resolvedUrl);
+  if (
+    url.origin !== "https://channels.weixin.qq.com" ||
+    url.pathname !== "/finder-preview/pages/sph"
+  ) {
+    return {};
+  }
+  // Only an explicit sph preview contains a share code. Never substitute a feedId.
+  const ids = url.searchParams.getAll("id");
+  return ids.length === 1 && /^[A-Za-z0-9_-]{1,128}$/.test(ids[0])
+    ? { share_url: "https://weixin.qq.com/sph/" + ids[0] }
+    : {};
 }
 
 export function createVideoLinkParseTool(options: {
@@ -239,6 +251,7 @@ export function createVideoLinkParseTool(options: {
     description:
       "解析抖音、快手、小红书、视频号、B站、微博等平台的短视频分享链接，返回无水印视频直链、封面、标题、作者和图集。" +
       "视频号 weixin.qq.com/sph/ 短链会自动展开为可解析的 channels.weixin.qq.com 地址。" +
+      "视频号 sph 预览链接可直接提取 share_url。它只对应本次输入的分享码，不能证明视频已解析或与其他 feedId 相同。" +
       "收到平台分享链接且需要读取视频时先调用本工具；当 web_fetch 失败、只返回页面外壳或没有取得视频媒体时，应自主调用本工具兜底，无需询问用户。" +
       "url 必须逐字复制用户本轮提供的原始链接或分享文案，不得凭记忆重写、截短或替换视频 ID，也不得使用推荐视频或历史任务的链接代替。解析失败时仍须保留原始目标；发现浏览器跳转到其他内容 ID 时停止研判并重新核对原始链接。" +
       "如需理解视频口播、字幕或画面，再把返回的 video_url 交给 video_understand。",
@@ -246,6 +259,9 @@ export function createVideoLinkParseTool(options: {
     async execute(_toolCallId, rawParams) {
       const sourceUrl = extractPublicVideoUrl((rawParams as Record<string, unknown>).url);
       const target = sourceUrl ? resolveVideoTarget(sourceUrl) : undefined;
+      const share = target ? weChatShareLink(target.resolvedUrl) : {};
+      const safeFailure = (error: string, code?: number) =>
+        jsonResult({ success: false, ...(code === undefined ? {} : { code }), error, ...share });
       if (!target) {
         return safeFailure("请提供一个公开的 http(s) 短视频链接；不支持本地或私网地址。");
       }
@@ -300,6 +316,7 @@ export function createVideoLinkParseTool(options: {
           success: true,
           source_url: target.sourceUrl,
           resolved_url: target.resolvedUrl,
+          ...share,
           video_url: videoUrl,
           cover_url: normalizePublicHttpUrl(data.cover_url),
           music_url: normalizePublicHttpUrl(data.music_url),

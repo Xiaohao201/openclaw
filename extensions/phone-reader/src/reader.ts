@@ -15,10 +15,12 @@ export type PhoneOptions = {
   captureImages?: boolean;
   maxImages?: number;
 };
-type Navigation = { uri: string; package: string; detail: boolean };
+export const WECHAT = "com.tencent.mm";
+type Navigation = { uri: string; package: string; target: "app" | "xhs-note" | "wechat-channels" };
 type ErrorCode =
   | "invalid_url"
   | "unsupported_url"
+  | "wechat_open_required"
   | "device_unavailable"
   | "device_busy"
   | "device_locked"
@@ -38,6 +40,30 @@ export class PhoneError extends Error {
   ) {
     super(message);
   }
+}
+
+function isChannelsUrl(url: URL): boolean {
+  if (url.protocol !== "https:") {
+    return false;
+  }
+  if (url.hostname === "weixin.qq.com" || url.hostname === "www.weixin.qq.com") {
+    return /^\/sph\/[A-Za-z0-9_-]{1,128}\/?$/.test(url.pathname);
+  }
+  if (url.hostname !== "channels.weixin.qq.com") {
+    return false;
+  }
+  if (url.pathname.endsWith("/commonFinderJsApi.html")) {
+    const api = url.searchParams.getAll("api");
+    return api.length === 1 && api[0] === "openFinderView";
+  }
+  const ids = url.searchParams.getAll("id");
+  if (ids.length !== 1 || !ids[0].trim()) {
+    return false;
+  }
+  return (
+    url.pathname === "/finder-preview/pages/feed" ||
+    (url.pathname === "/finder-preview/pages/sph" && /^[A-Za-z0-9_-]{1,128}$/.test(ids[0]))
+  );
 }
 
 export function planNavigation(value: string, apps: AppRoute[]): Navigation {
@@ -64,18 +90,22 @@ export function planNavigation(value: string, apps: AppRoute[]): Navigation {
       return {
         uri: `xhsdiscover://item/${match[1].toLowerCase()}?type=normal`,
         package: "com.xingin.xhs",
-        detail: true,
+        target: "xhs-note",
       };
     }
   }
   const app = apps.find((entry) => entry.host.toLowerCase() === url.hostname);
+  if ((!app || app.package === WECHAT) && isChannelsUrl(url)) {
+    // A Finder export ID and an /sph/ share code are different identifiers.
+    return { uri: url.href, package: WECHAT, target: "wechat-channels" };
+  }
   if (!app || !/^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/.test(app.package)) {
     throw new PhoneError(
       "unsupported_url",
       "No phone app route for this URL. Expand short links with web_fetch, or configure an exact host and Android package in phone-reader.apps.",
     );
   }
-  return { uri: url.href, package: app.package, detail: false };
+  return { uri: url.href, package: app.package, target: "app" };
 }
 
 // adb shell joins arguments on the device. Host execFile alone does not prevent remote shell injection.
@@ -147,7 +177,17 @@ export function createAdbRunner(executable: string, signal?: AbortSignal) {
         executable,
         args,
         { encoding: "utf8", timeout: 15_000, maxBuffer: 2_000_000, windowsHide: true, signal },
-        (error, stdout) => {
+        (error, stdout, stderr) => {
+          // Android can report an unresolved VIEW intent on stderr, even on exit 0.
+          if (
+            args[2] === "shell" &&
+            args[3]?.startsWith("'am' 'start'") &&
+            (/^Error:|unable to resolve|SecurityException/im.test(stderr) ||
+              (error && /^Error:|unable to resolve|SecurityException/im.test(stdout)))
+          ) {
+            reject(new PhoneError("navigation_unconfirmed", "Android could not launch the app."));
+            return;
+          }
           if (error) {
             reject(
               new PhoneError(
@@ -236,6 +276,25 @@ export async function acquirePhone(
   return { serial, shell, readUi, checkUnlocked, capture, pause, release, combined };
 }
 
+export function weChatWindow(dump: string) {
+  const match = /mCurrentFocus=(Window\{[^\r\n}]*?\s([\w.]+)\/([^\s}]+)[^\r\n}]*\})/.exec(dump);
+  if (match?.[2] !== WECHAT) {
+    return undefined;
+  }
+  // Finder also has private conversations. Accept only recognizable feed activities.
+  return {
+    id: match[1],
+    feed: /\.Finder(?:\w*Feed\w*|Video\w*|Timeline\w*|Detail)UI$/.test(match[3]),
+  };
+}
+
+function weChatOpenRequired() {
+  return new PhoneError(
+    "wechat_open_required",
+    "No new WeChat Channels window was confirmed. The link may require WeChat's internal browser. If the original link is already visible in WeChat, the owner can use wechat_ui snapshot then open_link with that exact URL and screenId. Otherwise ask the user to open it in WeChat. Never send it or substitute an old preview.",
+  );
+}
+
 export async function readPhone(
   url: string,
   options: PhoneOptions,
@@ -252,7 +311,20 @@ export async function readPhone(
     deps,
     signal,
   );
+  const channels = navigation.target === "wechat-channels";
+  const currentWindow = async () => weChatWindow(await shell("dumpsys", "window"));
+  let previousWindow: string | undefined;
+  let finderWindow: string | undefined;
   const foreground = async () => {
+    if (channels) {
+      // The WeChat package also owns chats, login, and payment screens.
+      const window = await currentWindow();
+      if (!window?.feed || window.id === previousWindow) {
+        return false;
+      }
+      finderWindow ??= window.id;
+      return window.id === finderWindow;
+    }
     const dump = await shell("dumpsys", "activity", "activities");
     return dump.split(/\r?\n/).some((line) => {
       if (!/mResumedActivity|topResumedActivity|mFocusedActivity/.test(line)) {
@@ -261,12 +333,15 @@ export async function readPhone(
       const component = /\s([\w.]+)\/([^\s}]+)/.exec(line);
       return (
         component?.[1] === navigation.package &&
-        (!navigation.detail || /detail/i.test(component[2]))
+        (navigation.target !== "xhs-note" || /detail/i.test(component[2]))
       );
     });
   };
   try {
     await checkUnlocked();
+    if (channels) {
+      previousWindow = (await currentWindow())?.id;
+    }
     const launch = await shell(
       "am",
       "start",
@@ -278,7 +353,10 @@ export async function readPhone(
       "-p",
       navigation.package,
     );
-    if (/Error:|Exception|unable to resolve/i.test(launch)) {
+    if (
+      /^Error:|Exception|unable to resolve/im.test(launch) ||
+      (channels && /task has been brought to the front/i.test(launch))
+    ) {
       throw new PhoneError(
         "navigation_unconfirmed",
         "Android could not open this URL in the configured app.",
@@ -303,13 +381,16 @@ export async function readPhone(
           ? await collectGallery({
               initialXml: xml,
               packageName: navigation.package,
-              maxImages,
+              maxImages: channels ? 1 : maxImages,
               readUi,
               pause,
               signal: combined,
               assertForeground: async () => {
                 if (!(await foreground())) {
                   throw new PhoneError("navigation_unconfirmed", "Phone left the target app.");
+                }
+                if (channels) {
+                  return; // The exact focused Finder window was already checked.
                 }
                 // Some Android versions omit focus fields from the "windows" subsection.
                 const windows = await shell("dumpsys", "window");
@@ -356,6 +437,11 @@ export async function readPhone(
         ? "No stable accessible content was observed. Check login and page loading on the phone."
         : "The requested app detail page was not observed in the foreground.",
     );
+  } catch (error) {
+    if (channels && error instanceof PhoneError && error.code === "navigation_unconfirmed") {
+      throw weChatOpenRequired();
+    }
+    throw error;
   } finally {
     await release();
   }
