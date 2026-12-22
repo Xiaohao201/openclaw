@@ -22,6 +22,12 @@ type ErrorCode =
   | "device_unavailable"
   | "device_busy"
   | "device_locked"
+  | "wrong_app"
+  | "screen_changed"
+  | "invalid_target"
+  | "keyboard_required"
+  | "result_unconfirmed"
+  | "capture_failed"
   | "navigation_unconfirmed"
   | "invalid_ui"
   | "no_visible_content";
@@ -160,7 +166,7 @@ export function createAdbRunner(executable: string, signal?: AbortSignal) {
 const activeDevices = new Set<string>();
 async function lockDevice(serial: string): Promise<() => Promise<void>> {
   if (activeDevices.has(serial)) {
-    throw new PhoneError("device_busy", "Another phone read is in progress.");
+    throw new PhoneError("device_busy", "Another phone operation is in progress.");
   }
   activeDevices.add(serial);
   try {
@@ -180,17 +186,56 @@ async function lockDevice(serial: string): Promise<() => Promise<void>> {
     activeDevices.delete(serial);
     throw new PhoneError(
       "device_busy",
-      "Phone lock is unavailable or another process is reading this phone.",
+      "Phone lock is unavailable or another process is using this phone.",
     );
   }
 }
 
-type Dependencies = {
+export type Dependencies = {
   run: (args: string[]) => Promise<string>;
   sleep: (ms: number) => Promise<unknown>;
   lock: (serial: string) => Promise<() => Promise<void>>;
   capture: (bounds?: Bounds) => Promise<{ path: string; hash: string }>;
 };
+export async function acquirePhone(
+  options: PhoneOptions,
+  deps?: Partial<Dependencies>,
+  signal?: AbortSignal,
+) {
+  const deadline = AbortSignal.timeout(120_000);
+  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const run = deps?.run ?? createAdbRunner(options.adbPath ?? "adb", combined);
+  const pause = deps?.sleep ?? ((ms: number) => sleep(ms, undefined, { signal: combined }));
+  const serial = selectDevice(await run(["devices"]), options.serial);
+  const release = await (deps?.lock ?? lockDevice)(serial);
+  const shell = (...args: string[]) => run(["-s", serial, "shell", args.map(shellQuote).join(" ")]);
+  const readUi = async () => {
+    const remote = `/data/local/tmp/openclaw-phone-${randomUUID()}.xml`;
+    try {
+      await shell("uiautomator", "dump", remote);
+      return await shell("cat", remote);
+    } finally {
+      const cleanup = deps?.run ?? createAdbRunner(options.adbPath ?? "adb");
+      await cleanup(["-s", serial, "shell", ["rm", "-f", remote].map(shellQuote).join(" ")]).catch(
+        () => {},
+      );
+    }
+  };
+  const capture =
+    deps?.capture ??
+    (async (bounds?: Bounds) => {
+      const { captureScreenshot } = await import("./screenshots.runtime.js");
+      return captureScreenshot(options.adbPath ?? "adb", serial, bounds, combined);
+    });
+  const checkUnlocked = async () => {
+    const window = await shell("dumpsys", "window", "policy");
+    if (/(?:mShowingLockscreen|isStatusBarKeyguard|showing|mKeyguardShowing)=true/.test(window)) {
+      throw new PhoneError("device_locked", "Unlock the phone manually before use.");
+    }
+  };
+  return { serial, shell, readUi, checkUnlocked, capture, pause, release, combined };
+}
+
 export async function readPhone(
   url: string,
   options: PhoneOptions,
@@ -202,25 +247,11 @@ export async function readPhone(
   if (!Number.isInteger(maxImages) || maxImages < 1 || maxImages > 10) {
     throw new Error("maxImages must be an integer from 1 to 10.");
   }
-  const deadline = AbortSignal.timeout(120_000);
-  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const run = deps?.run ?? createAdbRunner(options.adbPath ?? "adb", combined);
-  const pause = deps?.sleep ?? ((ms: number) => sleep(ms, undefined, { signal: combined }));
-  const serial = selectDevice(await run(["devices"]), options.serial);
-  const release = await (deps?.lock ?? lockDevice)(serial);
-  const shell = (...args: string[]) => run(["-s", serial, "shell", args.map(shellQuote).join(" ")]);
-  const readUi = async () => {
-    const remote = `/sdcard/openclaw-phone-${randomUUID()}.xml`;
-    try {
-      await shell("uiautomator", "dump", remote);
-      return await shell("cat", remote);
-    } finally {
-      const cleanup = deps?.run ?? createAdbRunner(options.adbPath ?? "adb");
-      await cleanup(["-s", serial, "shell", ["rm", "-f", remote].map(shellQuote).join(" ")]).catch(
-        () => {},
-      );
-    }
-  };
+  const { shell, readUi, checkUnlocked, capture, pause, release, combined } = await acquirePhone(
+    options,
+    deps,
+    signal,
+  );
   const foreground = async () => {
     const dump = await shell("dumpsys", "activity", "activities");
     return dump.split(/\r?\n/).some((line) => {
@@ -235,10 +266,7 @@ export async function readPhone(
     });
   };
   try {
-    const window = await shell("dumpsys", "window", "policy");
-    if (/(?:mShowingLockscreen|isStatusBarKeyguard|showing|mKeyguardShowing)=true/.test(window)) {
-      throw new PhoneError("device_locked", "Unlock the phone manually before reading.");
-    }
+    await checkUnlocked();
     const launch = await shell(
       "am",
       "start",
@@ -293,12 +321,7 @@ export async function readPhone(
                   );
                 }
               },
-              capture:
-                deps?.capture ??
-                (async (bounds) => {
-                  const { captureScreenshot } = await import("./screenshots.runtime.js");
-                  return captureScreenshot(options.adbPath ?? "adb", serial, bounds, combined);
-                }),
+              capture,
               swipe: async (bounds) => {
                 const y = Math.round(bounds.top + bounds.height * 0.5);
                 await shell(

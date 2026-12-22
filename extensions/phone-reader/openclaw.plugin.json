@@ -1,7 +1,7 @@
 {
   "id": "phone-reader",
   "name": "Phone Reader",
-  "description": "Read URLs through an authorized Android phone connected to the Gateway host.",
+  "description": "Read URLs and optionally operate WeChat on an authorized Android phone connected to the Gateway host.",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
