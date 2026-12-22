@@ -56,25 +56,18 @@ bun add -g openclaw@latest
 
 ## Native Windows source server deployment
 
-For a native Windows source checkout that keeps the gateway alive in a terminal, this
-repository includes a foreground deployment helper:
+For a native Windows source checkout, run the deployment helper as the Gateway
+service user with the same configuration:
 
 ```powershell
 .\deploy-server.cmd
 ```
 
-The helper runs these commands from the repository root:
-
-```text
-git pull origin v1
-pnpm install
-pnpm build
-pnpm openclaw gateway stop
-pnpm openclaw gateway
-```
-
-The final command runs the gateway in the current terminal, so keep that window open. Press
-Ctrl+C to stop it. The helper does not install a Scheduled Task or Startup-folder entry.
+The helper pulls `origin/v2`, installs dependencies, builds OpenClaw and the
+Control UI, verifies native complaint assets, and runs [Phone Reader setup](/plugins/phone-reader#wechat-on-android).
+It then restarts the Gateway with `pnpm openclaw gateway restart`.
+Setup requires an existing, valid Gateway configuration and respects explicit
+disable and deny policies. No phone connection is required during deployment.
 
 ## Auto-updater
 

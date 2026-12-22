@@ -44,6 +44,8 @@ Docs: https://docs.openclaw.ai
 
 - Full-text search: default omitted `reduceNoise` to all content categories (`0`) while preserving explicit normal, noise, and recommended category filters.
 - Leading v2/schedules: persist real per-run progress and heartbeats for the workbench, keep report metadata aligned with queue admission, and send private refresh hints after committed progress and report writes.
+- Phone Reader: let owners inspect and operate WeChat on an authorized Android phone with the optional `wechat_ui` tool, including screen checks before gestures and Chinese text input through ADB Keyboard.
+- Windows deployment: configure Phone Reader and its owner-only WeChat tool before restarting the Gateway, preserving existing device settings and explicit disable or deny policies.
 
 ### Fixes
 

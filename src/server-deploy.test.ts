@@ -35,7 +35,7 @@ async function createSandbox(): Promise<Sandbox> {
     [
       "@echo off",
       'echo %CD%^|%*>>"%DEPLOY_TEST_LOG%"',
-      'if "%DEPLOY_TEST_FAIL_COMMAND%"=="pull" if "%~1 %~2 %~3"=="pull origin v1" exit /b 21',
+      'if "%DEPLOY_TEST_FAIL_COMMAND%"=="pull" if "%~1 %~2 %~3"=="pull origin v2" exit /b 21',
       "exit /b 0",
       "",
     ].join("\r\n"),
@@ -48,6 +48,7 @@ async function createSandbox(): Promise<Sandbox> {
       'if "%DEPLOY_TEST_FAIL_COMMAND%"=="install" if "%~1"=="install" exit /b 22',
       'if "%DEPLOY_TEST_FAIL_COMMAND%"=="build" if "%~1"=="build" exit /b 23',
       'if "%DEPLOY_TEST_FAIL_COMMAND%"=="ui" if "%~1"=="ui:build" exit /b 24',
+      'if "%DEPLOY_TEST_FAIL_COMMAND%"=="setup" if "%~1 %~2"=="exec tsx" exit /b 26',
       "exit /b 0",
       "",
     ].join("\r\n"),
@@ -69,7 +70,7 @@ async function createSandbox(): Promise<Sandbox> {
 
 function runDeploy(
   sandbox: Sandbox,
-  failCommand?: "pull" | "install" | "build" | "ui" | "node" | "python",
+  failCommand?: "pull" | "install" | "build" | "ui" | "node" | "python" | "setup",
 ) {
   return spawnSync("cmd.exe", ["/d", "/c", sandbox.launcher], {
     cwd: sandbox.runDir,
@@ -109,13 +110,14 @@ describe.skipIf(process.platform !== "win32")("deploy-server.cmd", () => {
     const result = runDeploy(sandbox);
     expect(result.status, result.stderr).toBe(0);
     expect(await readCommands(sandbox)).toEqual([
-      "pull origin v1",
+      "pull origin v2",
       "install",
       "build",
       "ui:build",
       "node extensions\\leading-v2\\check-runtime.mjs extensions\\leading-v2",
       "node extensions\\leading-v2\\check-runtime.mjs dist\\extensions\\leading-v2",
       "node extensions\\leading-v2\\check-runtime.mjs dist-runtime\\extensions\\leading-v2",
+      "exec tsx extensions/phone-reader/configure-wechat.ts",
       "openclaw gateway restart",
     ]);
   });
@@ -124,7 +126,15 @@ describe.skipIf(process.platform !== "win32")("deploy-server.cmd", () => {
     await writeFile(sandbox.logPath, "");
     const result = runDeploy(sandbox, "build");
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(23);
-    expect(await readCommands(sandbox)).toEqual(["pull origin v1", "install", "build"]);
+    expect(await readCommands(sandbox)).toEqual(["pull origin v2", "install", "build"]);
+  });
+
+  it("does not restart the gateway when phone setup fails", async () => {
+    const result = runDeploy(sandbox, "setup");
+    expect(result.status, result.stderr).toBe(26);
+    expect((await readCommands(sandbox)).at(-1)).toBe(
+      "exec tsx extensions/phone-reader/configure-wechat.ts",
+    );
   });
 
   it.each(["node"] as const)(

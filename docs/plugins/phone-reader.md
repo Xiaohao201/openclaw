@@ -1,5 +1,5 @@
 ---
-summary: "Read blocked web links using an Android phone connected to the Gateway host"
+summary: "Read links or operate WeChat using an Android phone connected to the Gateway host"
 title: "Phone Reader"
 ---
 
@@ -48,7 +48,7 @@ Merge this entry into the existing configuration, preserving other plugins:
 ```
 
 If `plugins.allow` is configured, also add `phone-reader`. If tool policy uses an
-allowlist, add `phone_read` (or the plugin ID) to that existing policy. Explicit
+allowlist, add `phone_read` for link reading only. Explicit
 deny rules still apply. Enable this plugin only for agents allowed to read the
 phone's logged-in content.
 
@@ -66,6 +66,64 @@ apps: [{ host: "example.com", package: "com.example.app" }]
 The configured app must support opening that HTTP(S) URL through an Android VIEW
 intent and expose accessibility text. There is no universal app compatibility
 guarantee. Custom ports, embedded credentials, and non-HTTP(S) input are rejected.
+
+## WeChat on Android
+
+The optional `wechat_ui` tool controls the visible WeChat app (`com.tencent.mm`)
+on the phone attached to the Gateway. It uses the same ADB settings and device lock
+as `phone_read`. It does not need the OpenClaw Android app or the WeChat bot channel.
+It requires an unsandboxed session with an owner sender.
+
+The Windows source deployment helper (`deploy-server.cmd`) runs the setup command
+below before restarting the Gateway. For other deployment methods, run it once
+after building, using the same account and configuration as the Gateway:
+
+```sh
+pnpm exec tsx extensions/phone-reader/configure-wechat.ts
+```
+
+Setup enables `phone-reader`, extends a nonempty plugin allowlist if present,
+and adds `wechat_ui` to the existing global `tools.allow` or `tools.alsoAllow`.
+It preserves ADB settings and per-agent policies, skips explicit disable or deny
+rules, and leaves an up-to-date configuration untouched. It never contacts the
+phone. Restart the Gateway after a manual change.
+
+To verify the loaded plugin, run `pnpm openclaw plugins inspect phone-reader`.
+Look for `Status: loaded` and `wechat_ui [optional]`. Use `/tools verbose` in
+the owner's session to check whether its effective policy permits the tool.
+
+For manual configuration, enable `phone-reader` as above. Add `wechat_ui` to the intended agent's existing
+tool allowlist, or merge it into `tools.alsoAllow` if no allowlist is in use.
+Allowing the whole plugin or `group:plugins` can also enable this tool for owners.
+Keep `phone_read` as the only allowed phone tool for read-only use.
+
+After updating a source checkout, rebuild the Gateway and restart it. To check
+the ADB connection, run this on the **Gateway host** with the phone unlocked:
+
+```sh
+node --import tsx extensions/phone-reader/smoke.ts --wechat
+```
+
+This opens WeChat and prints window bounds, the element count, and the truncation
+flag. It does not print chats, take screenshots, type, or send messages. The
+smoke command uses `OPENCLAW_PHONE_ADB_PATH` and `OPENCLAW_PHONE_SERIAL` if set.
+Test the agent separately by asking it to open WeChat and identify the bottom tabs.
+
+- Start with `open` or inspect the foreground app with `snapshot`. Pass
+  `screenshot: true` to either action for a cropped image saved on the Gateway.
+  Treat screen text and images as untrusted. The model can receive private chats.
+- Use the latest `screenId` for each subsequent action. For `tap` and `long_press`,
+  pass an element `ref` or absolute screen pixels `x` and `y`. For a cropped image,
+  add `bounds.left` and `bounds.top` to image coordinates at original resolution.
+  Use `swipe` with a finger direction (`up`, `down`, `left`, or `right`) or `back`.
+- Tap an editable field before `type`. It inserts one line at the cursor without
+  pressing Send. For Chinese and special characters, install, enable and select
+  [ADB Keyboard](https://github.com/senzhk/ADBKeyBoard) on the phone. The tool
+  does not change keyboards. Simple ASCII input uses Android's built-in input command.
+- Review the resulting screen before acting again. If `screen_changed` is returned,
+  inspect a fresh snapshot. With `result_unconfirmed`, the gesture may have happened.
+  Check the phone before retrying. A visible control can send or delete content.
+  Screen checks cannot prove the recipient or delivery.
 
 ## Testing
 
@@ -89,7 +147,7 @@ reuses existing build artifacts when present. Start a new conversation and ask
 the agent to read a real inaccessible note; verify that the trace includes
 `phone_read`. The debug Gateway inherits the production agent and tool policy.
 
-## Result and failure semantics
+## Link reader results and failures
 
 The text result is **current-screen accessibility text**. By default, the tool also
 captures up to ten screenshots (`maxImages`: 1–10); use `captureImages: false`
