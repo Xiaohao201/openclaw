@@ -168,6 +168,36 @@ describe("video_link_parse tool", () => {
     expect(request.url).toBe(expandedUrl);
     expect(payload.source_url).toBe(expandedUrl);
     expect(payload.resolved_url).toBe(expandedUrl);
+    expect(payload.share_url).toBe("https://weixin.qq.com/sph/AOj81Jolt2");
+  });
+
+  it("preserves the input preview's share code on HTTP 400 without claiming media success", async () => {
+    const url = "https://channels.weixin.qq.com/finder-preview/pages/sph?id=Mixed_Code-42";
+    const fetchImpl = vi.fn<FetchStub>(async () => jsonResponse({}, 400));
+    const tool = createVideoLinkParseTool({ config: CONFIG, fetchImpl });
+    const result = await tool.execute("preview", { url: `[${url}](${url})` });
+    expect(jsonRequestBody(fetchImpl.mock.calls[0]?.[1]).url).toBe(url);
+    expect(result.details).toMatchObject({
+      success: false,
+      error: expect.stringContaining("HTTP 400"),
+      share_url: "https://weixin.qq.com/sph/Mixed_Code-42",
+    });
+    expect(result.details).not.toHaveProperty("video_url");
+  });
+
+  it.each([
+    "https://channels.weixin.qq.com/web/pages/commonFinderJsApi.html?api=openFinderView&feedId=export%2Fcode",
+    "https://channels.weixin.qq.com/finder-preview/pages/feed?id=FeedCode",
+    "https://channels.weixin.qq.com/finder-preview/pages/sph?id=export%2Fcode",
+    "https://channels.weixin.qq.com/finder-preview/pages/sph?id=first&id=second",
+    "https://channels.weixin.qq.com.example.org/finder-preview/pages/sph?id=test",
+  ])("does not infer a short link from an unrelated or ambiguous URL: %s", async (url) => {
+    const fetchImpl = vi.fn<FetchStub>(async () => jsonResponse({}, 400));
+    const result = await createVideoLinkParseTool({ config: CONFIG, fetchImpl }).execute(
+      "invalid",
+      { url },
+    );
+    expect(result.details).not.toHaveProperty("share_url");
   });
 
   it("rejects malformed WeChat Channels short-link paths", async () => {

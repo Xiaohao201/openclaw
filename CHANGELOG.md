@@ -125,6 +125,9 @@ Docs: https://docs.openclaw.ai
 
 - Leading v2/schedules: allow agent tasks to run for 30 minutes instead of 15 before requesting cancellation, while retaining execution capacity until termination is confirmed.
 
+- Phone Reader: route WeChat Channels links to Android WeChat and let owners open an exact visible link inside WeChat when Android cannot handle it. Reject stale windows and keep video identity unverified.
+- Video link parsing: preserve WeChat Channels share codes from preview links even when media parsing fails, and unwrap pasted Markdown links with identical labels and destinations.
+
 ## 2026.4.15
 
 ### Changes

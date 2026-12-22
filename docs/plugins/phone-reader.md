@@ -57,6 +57,18 @@ Xiaohongshu note URLs under `/explore/ID`, `/discovery/item/ID`, and
 24 hexadecimal characters. Expand short links with web tools first. Links with
 working web access should continue to use `web_fetch`.
 
+For WeChat Channels (视频号), pass the original HTTPS URL directly to `phone_read`.
+It recognizes `channels.weixin.qq.com` links ending in `/commonFinderJsApi.html`
+with `api=openFinderView`, preview paths `/finder-preview/pages/sph` and
+`/finder-preview/pages/feed` with an `id`, and `weixin.qq.com/sph/CODE` links.
+An explicit host mapping to another app still takes precedence.
+
+The built-in route asks Android to open the URL in WeChat and waits for a new
+Channels feed window. It captures at most one screen. A `wechat_open_required`
+result means Android could not open the link or the reader could not confirm
+the new window. Some links require opening inside WeChat. A previous preview,
+the current screen, and a Finder `feedId` cannot establish a matching short code.
+
 Other Android apps can be mapped to exact hosts in `config.apps`:
 
 ```json5
@@ -112,6 +124,12 @@ Test the agent separately by asking it to open WeChat and identify the bottom ta
 - Start with `open` or inspect the foreground app with `snapshot`. Pass
   `screenshot: true` to either action for a cropped image saved on the Gateway.
   Treat screen text and images as untrusted. The model can receive private chats.
+- If Android cannot open a Channels link and the original URL is already visible
+  in WeChat, use `snapshot` followed by `open_link` with the latest `screenId`
+  and the exact `url`. This taps a single clickable full match. It skips drafts,
+  ambiguous matches, and truncated snapshots. It never sends a message or reads
+  the clipboard. If there is no match, open the link manually in WeChat and use
+  `snapshot`. A successful tap still leaves `identityVerified` false.
 - Use the latest `screenId` for each subsequent action. For `tap` and `long_press`,
   pass an element `ref` or absolute screen pixels `x` and `y`. For a cropped image,
   add `bounds.left` and `bounds.top` to image coordinates at original resolution.

@@ -67,6 +67,72 @@ function phone() {
 }
 
 describe("WeChat on the Gateway phone", () => {
+  const link =
+    "https://channels.weixin.qq.com/web/pages/commonFinderJsApi.html?api=openFinderView&feedId=export%2Ftest";
+  const visibleLink = home.replace("搜索", link.replace("&", "&amp;"));
+
+  it("opens an exact visible Channels link in WeChat without typing or sending it", async () => {
+    const p = phone();
+    p.state.xml = visibleLink;
+    const { screenId } = await p.call({ action: "snapshot" });
+    p.state.afterInput = () => {
+      p.state.window =
+        "mCurrentFocus=Window{deed u0 com.tencent.mm/.plugin.finder.feed.ui.FinderShareFeedRelUI}";
+      p.state.xml = home.replace("搜索", "视频号");
+    };
+    const result = await p.call({ action: "open_link", screenId, url: link });
+    expect(p.inputs()).toEqual(["input tap 890 150"]);
+    expect(result).toMatchObject({
+      identityVerified: false,
+      elements: [{ text: "视频号" }, { description: "通讯录" }],
+    });
+  });
+
+  it("reports an unconfirmed link tap if WeChat stays in the chat", async () => {
+    const p = phone();
+    p.state.xml = visibleLink;
+    const { screenId } = await p.call({ action: "snapshot" });
+    await expect(p.call({ action: "open_link", screenId, url: link })).rejects.toMatchObject({
+      code: "result_unconfirmed",
+    });
+    expect(p.inputs()).toEqual(["input tap 890 150"]);
+  });
+
+  it.each([
+    home,
+    visibleLink.replace("test", "other"),
+    visibleLink.replace("test", "test-longer"),
+    visibleLink.replace('clickable="true"', 'clickable="false"'),
+    visibleLink.replace('clickable="true"', 'clickable="true" enabled="false"'),
+    visibleLink.replace('clickable="true"', 'clickable="true" class="android.widget.EditText"'),
+    visibleLink
+      .replace("通讯录", link.replace("&", "&amp;"))
+      .replace('content-desc="', 'clickable="true" text="'),
+  ])("does not tap missing, mismatched, ambiguous or unsafe links (%#)", async (xml) => {
+    const p = phone();
+    p.state.xml = xml;
+    const { screenId } = await p.call({ action: "snapshot" });
+    await expect(p.call({ action: "open_link", screenId, url: link })).rejects.toMatchObject({
+      code: "invalid_target",
+    });
+    expect(p.inputs()).toEqual([]);
+  });
+
+  it("does not treat a truncated label as an exact URL or use a stale screen", async () => {
+    const p = phone();
+    const prefix = link.padEnd(1500, "a");
+    p.state.xml = home.replace("搜索", prefix.replace("&", "&amp;") + "suffix");
+    const { screenId } = await p.call({ action: "snapshot" });
+    await expect(p.call({ action: "open_link", screenId, url: prefix })).rejects.toMatchObject({
+      code: "invalid_target",
+    });
+    p.state.xml = visibleLink;
+    await expect(p.call({ action: "open_link", screenId, url: link })).rejects.toMatchObject({
+      code: "screen_changed",
+    });
+    expect(p.inputs()).toEqual([]);
+  });
+
   it("opens only WeChat, taps a current element, and types Unicode into the focused field", async () => {
     const p = phone();
     const screen = await p.call({ action: "open" });
@@ -234,6 +300,8 @@ describe("WeChat on the Gateway phone", () => {
 
   it.each([
     { action: "shell", command: "id" },
+    { action: "open_link", screenId: "a".repeat(32), url: "https://example.com/sph/other" },
+    { action: "open_link", url: link },
     { action: "open", package: "other" },
     { action: "tap", ref: 1 },
     { action: "tap", screenId: "a".repeat(32), ref: 1, x: 1, y: 1 },
