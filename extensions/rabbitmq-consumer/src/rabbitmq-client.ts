@@ -20,6 +20,8 @@ export class RabbitMqClient {
   private channel: amqplib.Channel | null = null;
   private controlChannel: amqplib.Channel | null = null;
   private consuming = false;
+  private closing?: Promise<void>;
+  private wakeReconnect?: () => void;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
@@ -47,6 +49,7 @@ export class RabbitMqClient {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+      this.wakeReconnect?.();
     }
 
     await this.cleanupConnection();
@@ -64,7 +67,7 @@ export class RabbitMqClient {
         // The consumer is event-driven via amqplib; start() resolves when
         // the channel closes or an error occurs.
         // We set up a "close" listener to trigger reconnection.
-        if (this.channel) {
+        if (this.consuming && this.channel) {
           await new Promise<void>((resolve) => {
             for (const ch of [this.channel, this.controlChannel]) {
               if (!ch) {
@@ -94,8 +97,10 @@ export class RabbitMqClient {
       // Exponential backoff (interruptible via stop())
       this.logger.info(`[RABBITMQ] Reconnecting in ${retryDelay / 1000}s...`);
       await new Promise<void>((resolve) => {
+        this.wakeReconnect = resolve;
         this.reconnectTimer = setTimeout(resolve, retryDelay);
       });
+      this.wakeReconnect = undefined;
       this.reconnectTimer = null;
 
       retryDelay = Math.min(retryDelay * 2, maxRetryDelay);
@@ -122,6 +127,9 @@ export class RabbitMqClient {
     this.connection.on("close", () => {
       this.logger.info("[RABBITMQ] Connection closed");
     });
+    if (!this.consuming) {
+      return;
+    }
 
     this.channel = await this.connection.createChannel();
     await this.channel.assertQueue(this.config.queue, { durable: true });
@@ -182,7 +190,16 @@ export class RabbitMqClient {
     }
   }
 
-  private async cleanupConnection(): Promise<void> {
+  private cleanupConnection(): Promise<void> {
+    // stop() closes the control channel, which also wakes the consume loop.
+    // amqplib does not settle two concurrent close requests on the same channel.
+    this.closing ??= this.closeChannels().finally(() => {
+      this.closing = undefined;
+    });
+    return this.closing;
+  }
+
+  private async closeChannels(): Promise<void> {
     try {
       if (this.controlChannel) {
         await this.controlChannel.close().catch(() => {});

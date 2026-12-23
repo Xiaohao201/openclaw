@@ -682,6 +682,107 @@ describe("processChatMessage", () => {
     );
   });
 
+  it("hands an unconfirmed cancellation to the supervisor without settling credit or publishing a reply", async () => {
+    const f = createHistoryManagerMock();
+    const controller = new AbortController();
+    const track = vi.fn();
+    const retain = vi.fn();
+    const settle = vi.fn();
+    creditMocks.open.mockResolvedValueOnce({ budgetPoints: 100, retain, settle, monitor: vi.fn() });
+    const runtime = createRuntimeMock({
+      workspaceDir,
+      onRun: () => {},
+      onWait: () => controller.abort(),
+      waitStatus: "timeout",
+    });
+    const durable = vi.fn(async () => {});
+    const outcome = await processChatMessage(
+      createChatMessage(),
+      f.historyManager,
+      mercureConfig,
+      runtime,
+      logger,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { currency: "CNY", rate: 7, foreignProviders: [] },
+      {
+        abortSignal: controller.signal,
+        abortRun: () => false,
+        cancellation: {
+          claim: async () => true,
+          save: durable,
+          track,
+          policy: { timeoutMs: 50, maxRetries: 0 },
+        },
+      },
+    );
+    expect(outcome).toBe("输出已暂停。");
+    expect(durable).toHaveBeenCalledWith(
+      expect.objectContaining({ cancellationStatus: "cancel_timeout", cancelRunId: "r1" }),
+      "r1",
+    );
+    expect(track).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "r1", historyId: 1 }),
+      expect.any(Function),
+    );
+    expect(retain).toHaveBeenCalledOnce();
+    expect(settle).not.toHaveBeenCalled();
+    expect(
+      f.updateMetadata.mock.calls.some(([, patch]) => patch.cancellationStatus === "cancelled"),
+    ).toBe(false);
+    expect(snapshotMocks.commit).not.toHaveBeenCalled();
+    await track.mock.calls[0][1]();
+    expect(settle).toHaveBeenCalledOnce();
+  });
+  it("does not turn redelivery of an unresolved run into a successful cancellation", async () => {
+    const f = createHistoryManagerMock();
+    const record = await f.getRecord(1);
+    f.getRecord.mockResolvedValue({
+      ...record!,
+      metadata: JSON.stringify({
+        rabbitRunId: "pending",
+        cancelRequested: true,
+        cancellationStatus: "cancel_timeout",
+      }),
+    });
+    const onRun = vi.fn();
+    await processChatMessage(
+      createChatMessage(),
+      f.historyManager,
+      mercureConfig,
+      createRuntimeMock({ workspaceDir, onRun }),
+      logger,
+    );
+    expect(onRun).not.toHaveBeenCalled();
+    expect(f.updateMetadata).not.toHaveBeenCalled();
+    expect(f.updateResponse).not.toHaveBeenCalled();
+  });
+
+  it("keeps a previously saved legacy answer when cancellation wins the redelivery race", async () => {
+    const f = createHistoryManagerMock();
+    const record = await f.getRecord(1);
+    f.getRecord.mockResolvedValue({
+      ...record!,
+      response: "saved",
+      metadata: JSON.stringify({ cancelRequested: true }),
+    });
+    const runtime = createRuntimeMock({ workspaceDir, onRun: vi.fn() });
+    expect(
+      await processChatMessage(
+        createChatMessage(),
+        f.historyManager,
+        mercureConfig,
+        runtime,
+        logger,
+      ),
+    ).toBe("saved");
+    expect(f.updateResponse).not.toHaveBeenCalled();
+  });
   it("prevents agent startup when cancellation is already persisted", async () => {
     const { historyManager, getRecord } = createHistoryManagerMock();
     const record = await getRecord(1);
@@ -2343,6 +2444,65 @@ describe("processChatMessage", () => {
     expect(taskArg.topicId).toBe(204);
   });
 
+  it("bounds cancellation during report classification without launching chat or queuing a report", async () => {
+    const controller = new AbortController();
+    const abortRun = vi.fn(() => false);
+    const runtime = createRuntimeMock({ workspaceDir, onRun: vi.fn() });
+    runtime.subagent.waitForRun = vi.fn(async () => {
+      controller.abort();
+      return new Promise<never>(() => {});
+    });
+    const cleanup = vi.fn(async () => {});
+    runtime.subagent.deleteSession = cleanup;
+    const createReportTask = vi.fn();
+    const topics = [1, 2].map((topicId) => ({
+      topicId,
+      topicName: "name" + topicId,
+      masterId: topicId,
+      useSlaveTopic: false,
+    }));
+    const claim = vi.fn(async () => true);
+    const save = vi.fn(async () => {});
+    const track = vi.fn();
+    const f = createHistoryManagerMock();
+    const result = await processChatMessage(
+      { ...createChatMessage(), templateId: 4 },
+      f.historyManager,
+      mercureConfig,
+      runtime,
+      logger,
+      { createReportTask } as unknown as DownloadManager,
+      { getTopicIdsByUser: async () => ({ ...topics[0], topics }) } as unknown as TopicResolver,
+      undefined,
+      undefined,
+      {
+        resolve: async () => ({ id: 4, period: "日报", name: "test" }),
+      } as unknown as ReportTemplateLookup,
+      undefined,
+      undefined,
+      undefined,
+      {
+        abortSignal: controller.signal,
+        abortRun,
+        cancellation: { policy: { timeoutMs: 40, maxRetries: 0 }, claim, save, track },
+      },
+    );
+    expect(result).toBe("输出已暂停。");
+    expect(abortRun).toHaveBeenCalledOnce();
+    expect(claim).not.toHaveBeenCalled();
+    expect(createReportTask).not.toHaveBeenCalled();
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ cancellationStatus: "cancel_timeout", cancelRunId: "r1" }),
+      undefined,
+    );
+    expect(track).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "r1" }),
+      expect.any(Function),
+    );
+    await track.mock.calls[0][1]();
+    expect(cleanup).toHaveBeenCalledOnce();
+  }, 3000);
   it("routes the report to the LLM-chosen topic over the substring match", async () => {
     // The requirement text substring-matches 南方基金 (#204), but the LLM
     // classifier resolves intent to 招商证券 (#305). The LLM pick is

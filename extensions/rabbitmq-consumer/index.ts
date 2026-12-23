@@ -1,4 +1,5 @@
 import { abortAgentHarnessRun, definePluginEntry, type OpenClawPluginApi } from "./api.js";
+import { createCancellationService } from "./src/cancellation-service.js";
 import { processChatMessage, resolveTurnTimeoutMs, warmupAgent } from "./src/chat-pipeline.js";
 import { createCollaborationHistoryToolFactory } from "./src/collaboration-history-tool.js";
 import { DownloadManager } from "./src/download-manager.js";
@@ -67,6 +68,11 @@ function resolvePluginConfig(pluginConfig: Record<string, unknown>): RabbitMqPlu
       jwtSecret: (mercure?.jwtSecret as string) ?? process.env.MERCURE_JWT_SECRET ?? "",
     },
     chat: {
+      cancelTimeoutMs: Number(chat?.cancelTimeoutSeconds ?? 60) * 1000,
+      cancelMaxRetries: Number(chat?.cancelMaxRetries ?? 5),
+      cancellationPollMs: Number(chat?.cancellationPollSeconds ?? 2) * 1000,
+      reconcileIntervalMs: Number(chat?.cancelReconcileSeconds ?? 30) * 1000,
+      reviewMs: Number(chat?.cancelReviewSeconds ?? 600) * 1000,
       // Configured in seconds for operator readability; the pipeline clamps the
       // resulting millisecond value into its supported window.
       turnTimeoutMs: resolveTurnTimeoutMs(
@@ -98,6 +104,7 @@ function resolveWriterConfig(pluginConfig: Record<string, unknown>): WriterDbCon
 
 /** Module-level references for service lifecycle management (avoids mutating the api object). */
 let clientRef: RabbitMqClient | undefined;
+let cancellationRef: ReturnType<typeof createCancellationService> | undefined;
 let historyRef: HistoryManager | undefined;
 let downloadRef: DownloadManager | undefined;
 let topicResolverRef: TopicResolver | undefined;
@@ -246,7 +253,23 @@ export default definePluginEntry({
 
         // Shared HistoryManager across messages (pool reuse)
         const writerConfig = resolveWriterConfig(api.pluginConfig as Record<string, unknown>);
-        historyRef = new HistoryManager(pluginConfig.historyDb, writerConfig);
+        const history = new HistoryManager(pluginConfig.historyDb, writerConfig);
+        historyRef = history;
+        const cancellations = createCancellationService({
+          history,
+          runtime: api.runtime.subagent,
+          logger: ctx.logger,
+          config: pluginConfig.chat,
+          stateDir: ctx.stateDir,
+          queue: pluginConfig.rabbitmq.queue,
+          limit: pluginConfig.rabbitmq.prefetch,
+        });
+        cancellationRef = cancellations;
+        void cancellations.recover().catch(() => {
+          if (!cancellations.signal.aborted) {
+            ctx.logger.error("[RABBITMQ_CONSUMER] Recovery failed");
+          }
+        });
         downloadRef = new DownloadManager(pluginConfig.historyDb, writerConfig);
         topicResolverRef = new TopicResolver(pluginConfig.historyDb);
         feedCounterRef = new FeedCounter(pluginConfig.historyDb);
@@ -268,34 +291,35 @@ export default definePluginEntry({
         // inside one conversation stay strictly ordered.
         const messageConsumer = createMessageConsumer({
           logger: ctx.logger,
-          isCancellationRequested: (chatMsg) => historyRef!.isCancellationRequested(chatMsg),
-          onCancellationObserved: (chatMsg) =>
-            historyRef!.updateMetadata(
-              chatMsg.historyId,
-              { cancelObservedAt: new Date().toISOString() },
-              { userId: chatMsg.userId, logger: ctx.logger },
-            ),
+          checkCancellations: (messages) => history.checkCancellations(messages),
+          cancellationPollMs: pluginConfig.chat.cancellationPollMs,
+          shutdown: cancellations.signal,
+          resolveLegacy: cancellations.resolveLegacy,
+          onCancellationObserved: cancellations.observed,
           runWarmup: (userId) => warmupAgent(userId, api.runtime, ctx.logger),
           runChat: (chatMsg, abortSignal) =>
-            processChatMessage(
-              chatMsg,
-              historyRef!,
-              pluginConfig.mercure,
-              api.runtime,
-              ctx.logger,
-              downloadRef,
-              topicResolverRef,
-              feedCounterRef,
-              reportPublisherRef,
-              templateLookupRef,
-              skillLookupRef,
-              api.config,
-              usageCurrency,
-              {
-                turnTimeoutMs: pluginConfig.chat.turnTimeoutMs,
-                abortSignal,
-                abortRun: abortAgentHarnessRun,
-              },
+            cancellations.run(() =>
+              processChatMessage(
+                chatMsg,
+                history,
+                pluginConfig.mercure,
+                api.runtime,
+                ctx.logger,
+                downloadRef,
+                topicResolverRef,
+                feedCounterRef,
+                reportPublisherRef,
+                templateLookupRef,
+                skillLookupRef,
+                api.config,
+                usageCurrency,
+                {
+                  turnTimeoutMs: pluginConfig.chat.turnTimeoutMs,
+                  abortSignal,
+                  abortRun: abortAgentHarnessRun,
+                  cancellation: cancellations.forTurn(chatMsg),
+                },
+              ),
             ),
         });
         const client = new RabbitMqClient(
@@ -317,6 +341,8 @@ export default definePluginEntry({
           await clientRef.stop();
           clientRef = undefined;
         }
+        cancellationRef?.stop();
+        cancellationRef = undefined;
         if (historyRef) {
           await historyRef.close();
           historyRef = undefined;

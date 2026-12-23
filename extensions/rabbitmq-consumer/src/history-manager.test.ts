@@ -41,6 +41,68 @@ describe("HistoryManager retried reads and response writes", () => {
     vi.clearAllMocks();
   });
 
+  it("checks the entire batch against each original user and session on the writer", async () => {
+    mockExecute.mockResolvedValueOnce([
+      [
+        { id: 42, user_id: "u", session_id: "s" },
+        { id: 43, user_id: "other", session_id: "s" },
+      ],
+      undefined,
+    ]);
+    const result = await manager.checkCancellations([
+      { historyId: 42, userId: "u", sessionId: "s" },
+      { historyId: 43, userId: "u", sessionId: "s" },
+    ]);
+    expect([...result]).toEqual([42]);
+    expect(mockExecute).toHaveBeenCalledOnce();
+    expect(mockExecute.mock.calls[0][0]).toMatchObject({ values: [42, 43], timeout: 3000 });
+  });
+
+  it("guards the dispatch claim and cancellation updates by history identity, execution and terminal state", async () => {
+    const identity = { historyId: 42, userId: "u", sessionId: "s" };
+    mockExecute.mockResolvedValue([{ affectedRows: 1 } as unknown as unknown[], undefined]);
+    expect(await manager.claimChatRun(identity, "run", "worker")).toBe(true);
+    await manager.writeCancellation(
+      identity,
+      { cancelRequested: true, cancellationStatus: "cancelled" },
+      "run",
+    );
+    for (const [statement] of mockExecute.mock.calls) {
+      expect(statement).toMatchObject({
+        sql: expect.stringContaining("CAST(user_id AS BINARY)"),
+        values: expect.arrayContaining(["u", "s", 42]),
+      });
+      const sql = (statement as { sql: string }).sql;
+      expect(sql).toContain("CAST(COALESCE(session_id, '') AS BINARY)");
+      expect(sql).toContain("completionStatus");
+      expect(sql).toContain("rabbitRunId");
+    }
+  });
+
+  it("recovers the original cancellation identity and deadline after restart", async () => {
+    mockExecute.mockResolvedValueOnce([
+      [
+        {
+          id: 42,
+          user_id: 7,
+          session_id: "s",
+          run_id: "run",
+          observed: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      undefined,
+    ]);
+    expect(await manager.pendingCancellations("worker", 0)).toEqual([
+      {
+        historyId: 42,
+        userId: "7",
+        sessionId: "s",
+        runId: "run",
+        sinceMs: Date.parse("2026-01-01T00:00:00.000Z"),
+      },
+    ]);
+  });
+
   it("recovers a history read and identifies the database operation", async () => {
     mockExecute.mockRejectedValueOnce(
       Object.assign(new Error("private host"), { code: "ECONNRESET" }),

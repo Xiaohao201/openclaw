@@ -1,5 +1,6 @@
 import type mysql from "mysql2/promise";
 import { acquireMysqlPool } from "openclaw/plugin-sdk/mysql-pool";
+import type { PendingCancellation } from "./cancellation-reconciler.js";
 import {
   retryHistoryDbOperation,
   retryHistoryMetadataWrite,
@@ -9,6 +10,7 @@ import { createHistoryMetadataPatch } from "./history-metadata.js";
 import { createKeyedSerialQueue } from "./keyed-serial-queue.js";
 import type {
   CollaborationHistoryQueryResult,
+  ChatCancelMessage,
   ChatMessage,
   HistoryDbConfig,
   WriterDbConfig,
@@ -28,6 +30,14 @@ const ER_TABLEACCESS_DENIED_ERROR = "ER_TABLEACCESS_DENIED_ERROR";
 const DEFAULT_HISTORY_TABLE = "history_messages";
 const ACTIVE_RESPONSE =
   " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(CASE WHEN JSON_VALID(metadata) THEN metadata ELSE JSON_OBJECT() END, '$.cancelRequested')), 'false') <> 'true'";
+function field(key: string) {
+  return `JSON_UNQUOTE(JSON_EXTRACT(CASE WHEN JSON_VALID(metadata) THEN metadata ELSE JSON_OBJECT() END, '$.${key}'))`;
+}
+const UNFINISHED = ` AND COALESCE(${field("completionStatus")}, '') NOT IN ('completed','failed') AND COALESCE(${field("cancellationStatus")}, '') <> 'cancelled'`;
+const RUN_ID = field("rabbitRunId");
+// Avoid case-insensitive collations and MySQL's implicit numeric string coercion.
+const MATCH_TURN =
+  " WHERE id = ? AND CAST(user_id AS BINARY) = CAST(? AS BINARY) AND CAST(COALESCE(session_id, '') AS BINARY) = CAST(? AS BINARY)";
 const MYSQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 function quoteTableIdentifier(tableName: string): string {
@@ -135,21 +145,107 @@ export class HistoryManager {
     );
   }
 
-  /** Read durable intent from the writer, scoped to the exact task owner. */
-  async isCancellationRequested(chatMsg: ChatMessage): Promise<boolean> {
+  /** Select by primary keys, then verify the complete identity before signalling any turn. */
+  async checkCancellations(messages: ChatCancelMessage[]): Promise<Set<number>> {
+    const expected = new Map(messages.map((m) => [m.historyId, m]));
+    if (!expected.size) {
+      return new Set();
+    }
     const [rows] = await this.getWriterPool().execute<mysql.RowDataPacket[]>({
-      sql: `SELECT JSON_UNQUOTE(JSON_EXTRACT(CASE WHEN JSON_VALID(metadata) THEN metadata ELSE JSON_OBJECT() END, '$.cancelRequested')) AS requested FROM ${this.tableSql} WHERE id = ? AND user_id = ? AND session_id = ? LIMIT 1`,
-      values: [chatMsg.historyId, chatMsg.userId, chatMsg.sessionId],
+      sql: `SELECT id,user_id,session_id FROM ${this.tableSql} WHERE id IN (${messages.map(() => "?").join(",")}) AND ${field("cancelRequested")} = 'true'`,
+      values: messages.map((m) => m.historyId),
       timeout: 3_000,
     });
-    return rows[0]?.requested === "true";
+    const found = new Set<number>();
+    for (const row of rows) {
+      const id = Number(row.id);
+      const message = expected.get(id);
+      if (
+        message &&
+        String(row.user_id) === message.userId &&
+        String(row.session_id ?? "") === message.sessionId
+      ) {
+        found.add(id);
+      }
+    }
+    return found;
+  }
+
+  /** Atomically bind a single dispatch to this row before crossing the Gateway RPC boundary. */
+  async claimChatRun(turn: ChatCancelMessage, runId: string, owner: string) {
+    const patch = createHistoryMetadataPatch({ rabbitRunId: runId, rabbitRunOwner: owner });
+    if (!patch) {
+      throw new Error("Missing run claim");
+    }
+    const [result] = await this.getWriterPool().execute<mysql.ResultSetHeader>({
+      sql: `UPDATE ${this.tableSql} SET metadata = ${patch.expression}${MATCH_TURN}${UNFINISHED}${ACTIVE_RESPONSE} AND ${RUN_ID} IS NULL AND (response IS NULL OR response = '')`,
+      values: [...patch.values, turn.historyId, turn.userId, turn.sessionId],
+      timeout: 3_000,
+    });
+    return result.affectedRows === 1;
+  }
+
+  /** Queue progress behind earlier writes, and never regress an authoritative terminal state. */
+  async writeCancellation(
+    turn: ChatCancelMessage,
+    fields: Record<string, unknown>,
+    runId?: string,
+  ) {
+    const patch = createHistoryMetadataPatch(fields);
+    if (!patch) {
+      return;
+    }
+    const guard =
+      runId !== undefined
+        ? ` AND ${RUN_ID} = ?`
+        : fields.cancellationStatus === "cancelled" ||
+            fields.cancellationStatus === "cancel_timeout"
+          ? ` AND ${RUN_ID} IS NULL`
+          : ` AND ${field("cancelObservedAt")} IS NULL AND (${RUN_ID} IS NOT NULL OR response IS NULL OR response = '')`;
+    await this.metadataWrites(String(turn.historyId), async () => {
+      this.shutdown.signal.throwIfAborted();
+      await this.getWriterPool().execute({
+        sql: `UPDATE ${this.tableSql} SET metadata = ${patch.expression}${MATCH_TURN}${UNFINISHED}${guard}`,
+        values: [
+          ...patch.values,
+          turn.historyId,
+          turn.userId,
+          turn.sessionId,
+          ...(runId !== undefined ? [runId] : []),
+        ],
+        timeout: 3_000,
+      });
+    });
+  }
+
+  /** Keyset scan only during service recovery; steady-state polling uses primary keys. */
+  async pendingCancellations(owner: string, after: number): Promise<PendingCancellation[]> {
+    const [rows] = await this.getWriterPool().execute<mysql.RowDataPacket[]>({
+      sql: `SELECT id,user_id,session_id,${RUN_ID} AS run_id,${field("cancelObservedAt")} AS observed FROM ${this.tableSql} WHERE id > ? AND ${field("rabbitRunOwner")} = ? AND ${RUN_ID} IS NOT NULL AND ${field("cancelRequested")} = 'true' AND ${field("cancelReviewAt")} IS NULL${UNFINISHED} ORDER BY id LIMIT 100`,
+      values: [after, owner],
+      timeout: 15_000,
+    });
+    return rows.map((row) => {
+      const observed = Date.parse(String(row.observed));
+      return {
+        historyId: Number(row.id),
+        sessionId: String(row.session_id ?? ""),
+        userId: String(row.user_id),
+        runId: String(row.run_id),
+        sinceMs: Number.isFinite(observed) ? observed : Date.now(),
+      };
+    });
   }
 
   /** Fetch a history record by ID. Returns null if not found. */
-  async getRecord(historyId: number, context?: HistoryDbContext): Promise<HistoryRecord | null> {
+  async getRecord(
+    historyId: number,
+    context?: HistoryDbContext,
+    fromWriter = false,
+  ): Promise<HistoryRecord | null> {
     const [rows] = await retryHistoryDbOperation(
       () =>
-        this.getReaderPool().execute<mysql.RowDataPacket[]>(
+        (fromWriter ? this.getWriterPool() : this.getReaderPool()).execute<mysql.RowDataPacket[]>(
           `SELECT id, session_id, user_id, message, response, tools_used, metadata, created_at
        FROM ${this.tableSql} WHERE id = ?`,
           [historyId],
@@ -164,8 +260,8 @@ export class HistoryManager {
     const row = rows[0];
     return {
       id: row.id,
-      sessionId: row.session_id ?? "",
-      userId: row.user_id ?? "",
+      sessionId: String(row.session_id ?? ""),
+      userId: String(row.user_id ?? ""),
       message: row.message ?? "",
       response: row.response ?? null,
       toolsUsed: row.tools_used ?? null,
@@ -270,7 +366,7 @@ export class HistoryManager {
       retryHistoryDbOperation(
         async () => {
           await this.getWriterPool().execute(
-            `UPDATE ${this.tableSql} SET response = ? WHERE id = ?${mode === "active" ? ACTIVE_RESPONSE : ""}`,
+            `UPDATE ${this.tableSql} SET response = ? WHERE id = ?${mode === "active" ? ACTIVE_RESPONSE : ` AND COALESCE(${field("completionStatus")}, '') <> 'completed'`}`,
             [response, historyId],
           );
         },

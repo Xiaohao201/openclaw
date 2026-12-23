@@ -1,5 +1,6 @@
 import type amqplib from "amqplib";
 import type { PluginLogger } from "../api.js";
+import { createCancellationPoller } from "./cancellation-poller.js";
 import { createKeyedSerialQueue } from "./keyed-serial-queue.js";
 import { parseCancel, parseMessage, parseWarmup } from "./message-handler.js";
 import type { ChatCancelMessage, ChatMessage } from "./types.js";
@@ -11,18 +12,22 @@ export interface MessageConsumerDeps {
   /** Full chat pipeline for one parsed message (chat-pipeline.processChatMessage). */
   runChat: (chatMsg: ChatMessage, abortSignal: AbortSignal) => Promise<unknown>;
   /** Authoritative writer-DB check; independent of control-queue delivery. */
-  isCancellationRequested?: (chatMsg: ChatMessage) => Promise<boolean>;
+  checkCancellations?: (messages: ChatCancelMessage[]) => Promise<Set<number>>;
+  shutdown?: AbortSignal;
+  resolveLegacy?: (historyId: number) => Promise<ChatCancelMessage | null>;
   cancellationPollMs?: number;
-  onCancellationObserved?: (chatMsg: ChatMessage) => Promise<void>;
+  onCancellationObserved?: (chatMsg: ChatCancelMessage) => Promise<void>;
 }
 
 type RegisteredTurn = {
   chatMsg: ChatMessage;
+  identity: () => ChatCancelMessage;
   controller: AbortController;
   completion: Promise<void>;
+  receipt: () => Promise<void> | undefined;
 };
 
-function matchesTurn(cancel: ChatCancelMessage, chatMsg: ChatMessage): boolean {
+function matchesTurn(cancel: ChatCancelMessage, chatMsg: ChatCancelMessage): boolean {
   return (
     cancel.historyId === chatMsg.historyId &&
     cancel.userId === chatMsg.userId &&
@@ -52,6 +57,14 @@ export function createMessageConsumer(
   deps: MessageConsumerDeps,
 ): (msg: amqplib.ConsumeMessage) => Promise<void> {
   const enqueue = createKeyedSerialQueue();
+  const poller = deps.checkCancellations
+    ? createCancellationPoller({
+        check: deps.checkCancellations,
+        logger: deps.logger,
+        intervalMs: deps.cancellationPollMs,
+      })
+    : undefined;
+  deps.shutdown?.addEventListener("abort", () => poller?.stop(), { once: true });
   const registeredTurns = new Map<number, RegisteredTurn>();
   const pendingCancels = new Map<number, ChatCancelMessage>();
 
@@ -76,12 +89,19 @@ export function createMessageConsumer(
     const cancel = parseCancel(msg.content);
     if (cancel) {
       const registered = registeredTurns.get(cancel.historyId);
-      if (registered && matchesTurn(cancel, registered.chatMsg)) {
+      if (registered && matchesTurn(cancel, registered.identity())) {
         deps.logger.info(
           `[RABBITMQ_CONSUMER] Cancelling message: historyId=${cancel.historyId}, ` +
             `userId=${cancel.userId}`,
         );
         registered.controller.abort();
+        return registered.receipt() ?? Promise.resolve();
+      } else if (
+        registered &&
+        (!registered.identity().userId || !registered.identity().sessionId)
+      ) {
+        // The writer can validate the full control while a legacy envelope is resolving.
+        return deps.onCancellationObserved?.(cancel) ?? Promise.resolve();
       } else if (!registered) {
         // Chat and control messages use independent queues, so the control can
         // legitimately win the delivery race. Bound the pending set so stale
@@ -93,6 +113,8 @@ export function createMessageConsumer(
             pendingCancels.delete(oldest);
           }
         }
+        // Another consumer may own the delivery. Persist only for this exact identity.
+        return deps.onCancellationObserved?.(cancel) ?? Promise.resolve();
       } else {
         deps.logger.warn(
           `[RABBITMQ_CONSUMER] Ignored unmatched cancellation: historyId=${cancel.historyId}`,
@@ -125,40 +147,21 @@ export function createMessageConsumer(
       ? `user:${chatMsg.userId}:session:${chatMsg.sessionId}`
       : `user:${chatMsg.userId}:history:${chatMsg.historyId}`;
     const controller = new AbortController();
+    let resolved = chatMsg;
+    let receipt: Promise<void> | undefined;
     controller.signal.addEventListener(
       "abort",
       () => {
-        void deps.onCancellationObserved?.(chatMsg).catch(() => {
+        receipt = deps.onCancellationObserved?.(resolved);
+        // The delivery also awaits this promise. Handle early rejection during teardown.
+        void receipt?.catch(() =>
           deps.logger.warn(
-            `[RABBITMQ_CONSUMER] Cannot persist cancellation receipt: historyId=${chatMsg.historyId}`,
-          );
-        });
+            `[RABBITMQ_CONSUMER] Cannot persist cancellation receipt historyId=${chatMsg.historyId}`,
+          ),
+        );
       },
       { once: true },
     );
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let settled = false;
-    const poll = async (): Promise<void> => {
-      if (settled || controller.signal.aborted || !deps.isCancellationRequested) {
-        return;
-      }
-      try {
-        if (await deps.isCancellationRequested(chatMsg)) {
-          controller.abort();
-        }
-      } catch {
-        deps.logger.warn(
-          `[RABBITMQ_CONSUMER] Cancellation check unavailable: historyId=${chatMsg.historyId}; retrying`,
-        );
-      } finally {
-        if (!settled && !controller.signal.aborted) {
-          timer = setTimeout(() => {
-            void poll();
-          }, deps.cancellationPollMs ?? 2_000);
-          timer.unref?.();
-        }
-      }
-    };
     const pendingCancel = pendingCancels.get(chatMsg.historyId);
     if (pendingCancel) {
       pendingCancels.delete(chatMsg.historyId);
@@ -171,26 +174,27 @@ export function createMessageConsumer(
         );
       }
     }
-    const completion = enqueue(lane, async () => {
-      try {
-        // Fail closed before startup. A DB outage must not launch a turn whose
-        // cancellation intent cannot be checked. Runtime checks keep retrying.
-        while (!controller.signal.aborted && deps.isCancellationRequested) {
-          try {
-            if (await deps.isCancellationRequested(chatMsg)) {
-              controller.abort();
-            }
-            break;
-          } catch {
-            deps.logger.warn(
-              `[RABBITMQ_CONSUMER] Waiting for cancellation state before startup: historyId=${chatMsg.historyId}`,
-            );
-            await new Promise<void>((resolve) =>
-              setTimeout(resolve, deps.cancellationPollMs ?? 2_000),
-            );
-          }
+    let execution: Promise<unknown> | undefined;
+    const laneDone = enqueue(lane, async () => {
+      // Check once at actual start (not while queued behind another turn).
+      if (deps.resolveLegacy && (!chatMsg.userId || !chatMsg.sessionId)) {
+        const stored = await deps.resolveLegacy(chatMsg.historyId);
+        if (stored) {
+          resolved = {
+            ...chatMsg,
+            userId: chatMsg.userId || stored.userId,
+            sessionId: chatMsg.sessionId || stored.sessionId,
+          };
         }
-        const running = deps.runChat(chatMsg, controller.signal);
+      }
+      const watch = poller?.watch(resolved, controller);
+      try {
+        if (watch) {
+          await watch.ready;
+        }
+        deps.shutdown?.throwIfAborted();
+        const running = deps.runChat(resolved, controller.signal);
+        execution = running;
         // Cancellation releases the conversation lane, not the cleanup ownership.
         // The pipeline uses an isolated execution session and suppresses late output.
         let releaseLane!: () => void;
@@ -201,38 +205,43 @@ export function createMessageConsumer(
         if (controller.signal.aborted) {
           releaseLane();
         }
-        const cleanup = () => {
+        try {
+          await Promise.race([running, cancelled]);
+        } finally {
           controller.signal.removeEventListener("abort", releaseLane);
-          if (registeredTurns.get(chatMsg.historyId)?.controller === controller) {
-            registeredTurns.delete(chatMsg.historyId);
-          }
-        };
-        void running.then(cleanup, (error) => {
-          cleanup();
-          if (controller.signal.aborted) {
-            deps.logger.warn(
-              `[RABBITMQ_CONSUMER] Cancelled execution cleanup failed: historyId=${chatMsg.historyId} error=${String(error)}`,
-            );
-          }
-        });
-        await Promise.race([running, cancelled]);
+        }
       } finally {
-        settled = true;
-        if (timer) {
-          clearTimeout(timer);
-        }
-        if (
-          !controller.signal.aborted &&
-          registeredTurns.get(chatMsg.historyId)?.controller === controller
-        ) {
-          registeredTurns.delete(chatMsg.historyId);
-        }
+        watch?.remove();
       }
     });
-    registeredTurns.set(chatMsg.historyId, { chatMsg, controller, completion });
-    if (deps.isCancellationRequested) {
-      void poll();
-    }
+    // Allow the next turn into the conversation while retaining the original
+    // delivery until its run has settled or durably transferred to reconciliation.
+    const cleanup = () => {
+      if (registeredTurns.get(chatMsg.historyId)?.controller === controller) {
+        registeredTurns.delete(chatMsg.historyId);
+      }
+    };
+    const completion = laneDone
+      .then(async () => {
+        if (deps.onCancellationObserved) {
+          await execution;
+          await receipt;
+        }
+      })
+      .finally(() => {
+        if (execution) {
+          void execution.then(cleanup, cleanup);
+        } else {
+          cleanup();
+        }
+      });
+    registeredTurns.set(chatMsg.historyId, {
+      chatMsg,
+      identity: () => resolved,
+      controller,
+      completion,
+      receipt: () => receipt,
+    });
     return completion;
   };
 }

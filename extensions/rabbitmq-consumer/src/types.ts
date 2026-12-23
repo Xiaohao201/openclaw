@@ -47,6 +47,11 @@ export interface ChatTurnConfig {
    * polling after this duration until the embedded run completes or errors.
    */
   turnTimeoutMs: number;
+  cancelTimeoutMs: number;
+  cancelMaxRetries: number;
+  cancellationPollMs: number;
+  reconcileIntervalMs: number;
+  reviewMs: number;
 }
 
 /** Combined plugin config */

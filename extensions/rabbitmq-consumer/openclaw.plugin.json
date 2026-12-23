@@ -60,6 +60,41 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "cancelTimeoutSeconds": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 300,
+            "default": 60,
+            "description": "Time from cancellation to durable handoff for unconfirmed runs."
+          },
+          "cancelMaxRetries": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8,
+            "default": 5,
+            "description": "Maximum additional abort requests following the first attempt."
+          },
+          "cancellationPollSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "default": 2,
+            "description": "Interval between batched writer checks while turns are active."
+          },
+          "cancelReconcileSeconds": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 120,
+            "default": 30,
+            "description": "Interval between background settlement checks."
+          },
+          "cancelReviewSeconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 3600,
+            "default": 600,
+            "description": "Escalate unconfirmed runs for manual review after this cancellation age."
+          },
           "turnTimeoutSeconds": {
             "type": "number",
             "default": 300,
