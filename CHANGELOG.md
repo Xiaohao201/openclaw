@@ -128,6 +128,7 @@ Docs: https://docs.openclaw.ai
 - Phone Reader: route WeChat Channels links to Android WeChat and let owners open an exact visible link inside WeChat when Android cannot handle it. Reject stale windows and keep video identity unverified.
 - Video link parsing: preserve WeChat Channels share codes from preview links even when media parsing fails, and unwrap pasted Markdown links with identical labels and destinations.
 - Phone Reader/RabbitMQ: allow configured business agents to operate WeChat without owner privileges, configure their tool access during Windows deployment, and resolve the Android launcher before opening WeChat.
+- RabbitMQ: bound cancellation retries, batch database checks, and recover unconfirmed cancellations after a Gateway restart without replaying prompts. Close the chat and control channels once during shutdown.
 
 ## 2026.4.15
 

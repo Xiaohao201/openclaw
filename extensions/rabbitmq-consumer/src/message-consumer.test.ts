@@ -32,6 +32,32 @@ function makeDeps(overrides?: Partial<MessageConsumerDeps>): MessageConsumerDeps
 }
 
 describe("createMessageConsumer", () => {
+  it("uses the stored identity for legacy deliveries and their cancellation receipts", async () => {
+    const ready = makeGate();
+    const done = makeGate();
+    const observed = vi.fn(async () => {});
+    const identity = { historyId: 1, userId: "1749", sessionId: "s1" };
+    const runChat = vi.fn(async () => {
+      ready.resolve();
+      await done.promise;
+    });
+    const handler = createMessageConsumer(
+      makeDeps({ runChat, resolveLegacy: async () => identity, onCancellationObserved: observed }),
+    );
+    const first = handler(msgOf({ id: 1, message: "hello", user_id: "1749" }));
+    await ready.promise;
+    try {
+      expect(runChat).toHaveBeenCalledWith(
+        expect.objectContaining(identity),
+        expect.any(AbortSignal),
+      );
+      await handler(msgOf({ type: "cancel", id: 1, user_id: "1749", session_id: "s1" }));
+      expect(observed).toHaveBeenCalledWith(expect.objectContaining(identity));
+    } finally {
+      done.resolve();
+      await first;
+    }
+  });
   it("releases the conversation lane on cancellation while cleanup is still running", async () => {
     const cleanup = makeGate();
     const started: number[] = [];
@@ -56,6 +82,32 @@ describe("createMessageConsumer", () => {
       cleanup.resolve();
       await Promise.all([first, second]);
     }
+  });
+  it("releases the lane but keeps production ACK pending through durable cancellation and cleanup", async () => {
+    const receipt = makeGate();
+    const cleanup = makeGate();
+    const ack = vi.fn();
+    const runChat = vi.fn(async (msg: { historyId: number }) => {
+      if (msg.historyId === 1) {
+        await cleanup.promise;
+      }
+    });
+    const handler = createMessageConsumer(
+      makeDeps({ runChat, onCancellationObserved: () => receipt.promise }),
+    );
+    const first = handler(msgOf(chatPayload(1, "1749"))).then(ack);
+    await tick();
+    const cancel = handler(msgOf({ type: "cancel", id: 1, user_id: "1749", session_id: "s1" }));
+    const next = handler(msgOf(chatPayload(2, "1749")));
+    await tick();
+    expect(runChat).toHaveBeenCalledTimes(2);
+    expect(ack).not.toHaveBeenCalled();
+    cleanup.resolve();
+    await tick();
+    expect(ack).not.toHaveBeenCalled();
+    receipt.resolve();
+    await Promise.all([first, cancel, next]);
+    expect(ack).toHaveBeenCalledOnce();
   });
   it("serializes messages from the same user and session in delivery order", async () => {
     const gate1 = makeGate();

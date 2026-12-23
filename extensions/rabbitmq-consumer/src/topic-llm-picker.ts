@@ -1,4 +1,10 @@
 import type { PluginLogger, PluginRuntime } from "../api.js";
+import {
+  runWithCancellation,
+  isTerminal,
+  type CancellationProgress,
+  type CancellationPolicy,
+} from "./cancellation-controller.js";
 import { extractMessageText } from "./message-text.js";
 import type { TopicInfo } from "./topic-resolver.js";
 
@@ -27,10 +33,20 @@ export interface LlmTopicPickDeps {
   /** Wait budget for the classification run. */
   timeoutMs?: number;
   abortSignal?: AbortSignal;
+  cancellation?: { policy: CancellationPolicy };
   abortRun?: (sessionKey: string) => boolean | Promise<boolean>;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+
+export class PendingTopicCancellation extends Error {
+  constructor(
+    readonly state: CancellationProgress,
+    readonly cleanup: () => Promise<void>,
+  ) {
+    super("Topic classification cancellation is unconfirmed");
+  }
+}
 
 /**
  * Keep the classifier on a tight leash: the per-user agent owns DB tools
@@ -113,45 +129,58 @@ export async function pickTopicByLlm(deps: LlmTopicPickDeps): Promise<TopicInfo 
   }
 
   const sessionKey = `agent:rabbitmq-${userId}:topic-pick:${userId}:${token}`;
-  let started = false;
-  const stop = () => {
-    if (started) {
-      void Promise.resolve()
-        .then(() => deps.abortRun?.(sessionKey))
-        .catch(() => {
-          logger.warn("[TOPIC_LLM] Cancellation unavailable; waiting for classifier cleanup");
-        });
+  const idempotencyKey = `topic-pick:${userId}:${token}`;
+  let handedOff = false;
+  const cleanup = async () => {
+    try {
+      await subagent.deleteSession?.({ sessionKey, deleteTranscript: true });
+    } catch {
+      /* The classifier session is disposable. */
     }
   };
-  deps.abortSignal?.addEventListener("abort", stop, { once: true });
   try {
     if (deps.abortSignal?.aborted) {
       return null;
     }
-    const { runId } = await subagent.run({
-      sessionKey,
-      message: buildMessage(requirement, candidates),
-      extraSystemPrompt: CLASSIFIER_SYSTEM_PROMPT,
-      deliver: false,
-      idempotencyKey: `topic-pick:${userId}:${token}`,
+    const budget = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const outcome = await runWithCancellation({
+      logger,
+      historyId: token,
+      runId: idempotencyKey,
+      signal: deps.abortSignal,
+      policy: deps.cancellation?.policy,
+      turnTimeoutMs: budget,
+      start: () =>
+        subagent.run({
+          sessionKey,
+          message: buildMessage(requirement, candidates),
+          extraSystemPrompt: CLASSIFIER_SYSTEM_PROMPT,
+          deliver: false,
+          idempotencyKey,
+        }),
+      abort: () => deps.abortRun?.(sessionKey) ?? false,
+      onStarted: () => {},
+      progress: () => {},
+      wait: async (runId, timeoutMs) => {
+        const result = await subagent.waitForRun({
+          runId,
+          timeoutMs: deps.abortSignal?.aborted ? timeoutMs : budget,
+        });
+        // Healthy classification has a single wait budget and a deterministic fallback.
+        if (!deps.abortSignal?.aborted && !isTerminal(result)) {
+          throw new Error("Topic classification timed out");
+        }
+        return result;
+      },
     });
-    started = true;
-    if (deps.abortSignal?.aborted) {
-      stop();
-    }
-    let wait = await subagent.waitForRun({
-      runId,
-      timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    });
-    // A timeout is not proof of termination. Keep the parent pending while its
-    // classifier is still alive, and retry cancellation if registration raced.
-    while (deps.abortSignal?.aborted && wait.status === "timeout" && wait.endedAt === undefined) {
-      stop();
-      wait = await subagent.waitForRun({ runId, timeoutMs: 2_000 });
+    if (outcome.kind === "unconfirmed") {
+      handedOff = true;
+      throw new PendingTopicCancellation(outcome.state, cleanup);
     }
     if (deps.abortSignal?.aborted) {
       return null;
     }
+    const wait = outcome.result;
     if (wait.status !== "ok") {
       logger.warn(
         `[TOPIC_LLM] pick run ${wait.status} for user ${userId}; falling back to substring match`,
@@ -172,15 +201,14 @@ export async function pickTopicByLlm(deps: LlmTopicPickDeps): Promise<TopicInfo 
     }
     return match;
   } catch (err) {
+    if (err instanceof PendingTopicCancellation) {
+      throw err;
+    }
     logger.warn(`[TOPIC_LLM] pick failed for user ${userId}: ${String(err)}; falling back`);
     return null;
   } finally {
-    deps.abortSignal?.removeEventListener("abort", stop);
-    // Best-effort cleanup; a leftover throwaway session is harmless.
-    try {
-      await subagent.deleteSession?.({ sessionKey, deleteTranscript: true });
-    } catch {
-      // ignore
+    if (!handedOff) {
+      await cleanup();
     }
   }
 }

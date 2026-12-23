@@ -59,7 +59,7 @@ describe("cancellation delivery", () => {
     let persisted = false;
     const owner = createMessageConsumer({
       logger,
-      isCancellationRequested: async () => persisted,
+      checkCancellations: async () => new Set(persisted ? [17] : []),
       cancellationPollMs: 10,
       runWarmup: async () => {},
       runChat: async (_message, signal) => {
@@ -95,7 +95,7 @@ describe("cancellation delivery", () => {
     let aborted: boolean | undefined;
     const afterRestart = createMessageConsumer({
       logger,
-      isCancellationRequested: async () => true,
+      checkCancellations: async () => new Set([17]),
       runWarmup: async () => {},
       runChat: async (_message, signal) => {
         aborted = signal.aborted;

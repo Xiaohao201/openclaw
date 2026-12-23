@@ -85,6 +85,21 @@ describe("RabbitMqClient concurrency", () => {
     expect(controlChannel.ack).toHaveBeenCalledWith(cancelMsg);
 
     await client.stop();
+    expect(chatChannel.close).toHaveBeenCalledOnce();
+    expect(controlChannel.close).toHaveBeenCalledOnce();
+    expect(conn.close).toHaveBeenCalledOnce();
+  });
+
+  it("interrupts backoff when stopping a disconnected consumer", async () => {
+    mockConnect.mockRejectedValueOnce(new Error("offline"));
+    const client = new RabbitMqClient(config, logger, vi.fn());
+    const done = vi.fn();
+    const run = client.start().then(done);
+    await flush();
+    await client.stop();
+    await flush();
+    expect(done).toHaveBeenCalledOnce();
+    await run;
   });
 
   it("applies the configured prefetch to the channel", async () => {

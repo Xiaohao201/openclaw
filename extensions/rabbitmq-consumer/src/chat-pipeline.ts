@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -16,6 +17,8 @@ import { prepareAttachmentContext } from "./attachment-context.js";
 import { buildAttachmentDataPolicy } from "./attachment-data-policy.js";
 import { materializeAttachments } from "./attachment-materializer.js";
 import { inferBuiltinSkillName, validateBuiltinSkillSelection } from "./builtin-skill-routing.js";
+import { runWithCancellation, type CancellationPolicy } from "./cancellation-controller.js";
+import type { PendingCancellation } from "./cancellation-reconciler.js";
 import { notifyChatFailure } from "./chat-failure.js";
 import {
   buildCitationDirective,
@@ -45,7 +48,7 @@ import { buildSuhengDesignContext, suhengDesignReason } from "./suheng-design-co
 import { SUHENG_RUNTIME_SYSTEM_PROMPT } from "./suheng-runtime-context.js";
 import { buildSuhengWorkspaceContext, suhengWorkspaceReason } from "./suheng-workspace-context.js";
 import { ToolActivityNarrator, type ActivityStep, type StepCategory } from "./tool-activity.js";
-import { pickTopicByLlm } from "./topic-llm-picker.js";
+import { PendingTopicCancellation, pickTopicByLlm } from "./topic-llm-picker.js";
 import { pickTopicByName } from "./topic-match.js";
 import type { TopicInfo, TopicResolver } from "./topic-resolver.js";
 import { guardTurnDelivery } from "./turn-delivery.js";
@@ -200,7 +203,7 @@ async function matchRequirementTopic(
   userId: string,
   runtime?: PluginRuntime,
   token?: string | number,
-  cancellation?: Pick<ChatTurnOptions, "abortSignal" | "abortRun">,
+  cancellation?: Pick<ChatTurnOptions, "abortSignal" | "abortRun" | "cancellation">,
 ): Promise<TopicInfo | null> {
   if (runtime && token !== undefined) {
     const llmMatch = await pickTopicByLlm({
@@ -242,7 +245,7 @@ async function resolveReportTopic(args: {
   runtime?: PluginRuntime;
   /** Uniqueness token for the picker's isolated session (e.g. historyId). */
   token?: string | number;
-  cancellation?: Pick<ChatTurnOptions, "abortSignal" | "abortRun">;
+  cancellation?: Pick<ChatTurnOptions, "abortSignal" | "abortRun" | "cancellation">;
 }): Promise<{ topicId: number; useSlaveTopic: boolean; masterId: number }> {
   const { userId, topicResolver, logger, requirement, runtime, token } = args;
   if (!topicResolver) {
@@ -487,7 +490,24 @@ export type ChatTurnOptions = {
   abortSignal?: AbortSignal;
   /** Host abort seam, injected by the plugin entrypoint and tests. */
   abortRun?: (sessionKey: string) => boolean | Promise<boolean>;
+  cancellation?: {
+    policy: CancellationPolicy;
+    claim: (runId: string) => Promise<boolean>;
+    save: (fields: Record<string, unknown>, runId?: string) => Promise<void>;
+    track: (task: PendingCancellation, onSettled: () => Promise<void>) => void;
+  };
 };
+
+function readTurnMetadata(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+}
 
 /** Five-minute polling windows keep the Gateway RPC bounded without limiting the whole turn. */
 export const DEFAULT_TURN_TIMEOUT_MS = 300_000;
@@ -573,16 +593,20 @@ export async function processChatMessage(
       : historyManager.updateResponse(chatMsg.historyId, response, historyDbContext);
   const saveStoppedResponse = (response: string) =>
     historyManager.updateResponse(chatMsg.historyId, response, historyDbContext, "cancelled");
-  const confirmCancellation = async (runId?: string) => {
-    // This marker is authoritative: a partial response or accepted abort is not.
-    await historyManager.updateMetadata(
-      chatMsg.historyId,
+  const cancellation = options?.cancellation;
+  let boundRunId: string | undefined;
+  const saveCancellation = (fields: Record<string, unknown>, runId?: string) =>
+    cancellation
+      ? cancellation.save(fields, runId)
+      : historyManager.updateMetadata(chatMsg.historyId, fields, historyDbContext);
+  const confirmCancellation = async (runId = boundRunId) => {
+    await saveCancellation(
       {
         cancelRequested: true,
         cancellationStatus: "cancelled",
         cancelledAt: new Date().toISOString(),
       },
-      historyDbContext,
+      runId,
     );
     logger.info(
       `[CHAT_PIPELINE] Cancellation confirmed: historyId=${chatMsg.historyId}, runId=${runId ?? "not-started"}`,
@@ -755,7 +779,9 @@ export async function processChatMessage(
         `userId=${chatMsg.userId}, sessionId=${chatMsg.sessionId}`,
     );
 
-    const record = await historyManager.getRecord(chatMsg.historyId, historyDbContext);
+    const record = cancellation
+      ? await historyManager.getRecord(chatMsg.historyId, historyDbContext, true)
+      : await historyManager.getRecord(chatMsg.historyId, historyDbContext);
     if (!record) {
       logger.error(`[CHAT_PIPELINE] History record not found: ${chatMsg.historyId}`);
       await notifyFailure("未找到这条会话记录，请刷新后重试。");
@@ -763,32 +789,37 @@ export async function processChatMessage(
     }
     stage = "prepare";
 
-    let storedMetadata: unknown = record.metadata;
-    if (typeof storedMetadata === "string") {
-      try {
-        storedMetadata = JSON.parse(storedMetadata);
-      } catch {
-        storedMetadata = null;
-      }
-    }
     if (
-      storedMetadata &&
-      typeof storedMetadata === "object" &&
-      (storedMetadata as Record<string, unknown>).cancelRequested === true
+      cancellation &&
+      (chatMsg.userId !== record.userId || chatMsg.sessionId !== record.sessionId)
     ) {
-      options = { ...options, abortSignal: AbortSignal.abort() };
+      logger.warn(
+        `[CHAT_PIPELINE] Rejected mismatched history identity historyId=${chatMsg.historyId}`,
+      );
+      return "";
     }
-    if (options?.abortSignal?.aborted) {
-      await confirmCancellation();
-      await saveStoppedResponse("输出已暂停。");
-      await rawMercure.pushDone(mercureTopic, chatMsg.historyId);
-      return "输出已暂停。";
-    }
-
-    // Step 2: Idempotency check
+    const metadata = readTurnMetadata(record.metadata);
     if (record.response) {
       logger.info(`[CHAT_PIPELINE] Record ${chatMsg.historyId} already has response, skipping`);
       return record.response;
+    }
+    // A redelivery must not confirm an earlier execution based on intent alone.
+    if (
+      metadata?.rabbitRunId ||
+      metadata?.cancellationStatus === "cancelled" ||
+      metadata?.completionStatus === "completed" ||
+      metadata?.completionStatus === "failed"
+    ) {
+      logger.info(
+        `[CHAT_PIPELINE] Previously dispatched or terminal historyId=${chatMsg.historyId}; skipping redelivery`,
+      );
+      return record.response ?? "";
+    }
+    if (metadata?.cancelRequested === true) {
+      options = { ...options, abortSignal: AbortSignal.abort() };
+    }
+    if (options?.abortSignal?.aborted) {
+      return await finishCancelledBeforeRun();
     }
 
     creditRun = await openCreditRun(
@@ -1215,41 +1246,7 @@ export async function processChatMessage(
       intentText,
     );
     let currentRunId: string | null = null;
-    const abortAttemptState: { pending: Promise<void> | null } = { pending: null };
-    let abortAttempt = 0;
-    let runSettled = false;
     let disposeBrowserAssistance: (() => Promise<void>) | undefined;
-    const abortActiveRun = () => {
-      if (!currentRunId || runSettled || abortAttemptState.pending) {
-        return abortAttemptState.pending;
-      }
-      const attempt = ++abortAttempt;
-      // Invoke in a promise so synchronous exceptions are handled too. Release
-      // the in-flight guard after every attempt: false/throw must be retryable.
-      abortAttemptState.pending = Promise.resolve()
-        .then(async () => {
-          const accepted = await options?.abortRun?.(sessionKey);
-          if (accepted !== true) {
-            logger.warn(
-              `[CHAT_PIPELINE] Cancellation attempt failed: historyId=${chatMsg.historyId}, runId=${currentRunId}, attempt=${attempt}, reason=not-accepted; will retry`,
-            );
-            return;
-          }
-          logger.info(
-            `[CHAT_PIPELINE] Cancellation accepted: historyId=${chatMsg.historyId}, runId=${currentRunId}, attempt=${attempt}; awaiting run settlement`,
-          );
-        })
-        .catch((error) => {
-          logger.warn(
-            `[CHAT_PIPELINE] Cancellation attempt failed: historyId=${chatMsg.historyId}, runId=${currentRunId}, attempt=${attempt}, error=${String(error)}; will retry`,
-          );
-        })
-        .finally(() => {
-          abortAttemptState.pending = null;
-        });
-      return abortAttemptState.pending;
-    };
-    options?.abortSignal?.addEventListener("abort", abortActiveRun, { once: true });
     const unsubscribe = runtime.events.onAgentEvent((evt) => {
       if (options?.abortSignal?.aborted) {
         return;
@@ -1520,8 +1517,6 @@ export async function processChatMessage(
         await streamPusherCtx.streamPusher.finish();
         return stopped;
       }
-      creditRun?.monitor(readCreditCost, () => abortAgentHarnessRun(sessionKey));
-      creditExecutionStarted = true;
       stage = "agent.run";
       if (process.env.LOBSTER_BROWSER_RELAY_URL || process.env.LOBSTER_BROWSER_RELAY_SECRET) {
         const { startBrowserAssistance } = await import("./browser-assistance.js");
@@ -1540,97 +1535,111 @@ export async function processChatMessage(
           },
         });
       }
-      const runResult = await runtime.subagent.run({
-        sessionKey,
-        message: `${inferredBuiltinSkillDirective}${ackDirective}${attachmentDirective}${certImageDirective}${memoryDirective}${citationDirective}${suhengWorkspaceContext}${suhengDesignContext}[userId:${userId}]${topicContext} ${turnSkillContext.message}${templateContext}${turnSkillContext.skillContext}`,
-        extraSystemPrompt: `${SUHENG_RUNTIME_SYSTEM_PROMPT}\n本轮独立输出目录：${executionWorkspace}。所有新建脚本、中间数据及成品均写入此目录。共享工作区 ${workspace} 的资料只读；修改旧报告须先复制到本轮目录。exec 默认工作目录为本轮目录；不要通过 cd 或绝对写入路径覆盖共享文件。已经发送、上传、提交的操作不可通过暂停撤销，结果未知时先查询状态，不要自动重复执行。`,
-        systemPromptMode: builtinSkillName ? "full" : "minimal",
-        bootstrapContextMode: "lightweight",
-        ...(chatMsg.skillRefs !== undefined
-          ? { skillFilter: [] }
-          : builtinSkillName
-            ? { skillFilter: [builtinSkillName] }
-            : {}),
-        deliver: false,
-      });
-
-      // Scope the event listener to this run now that we have its id. Tool and
-      // assistant events fire during waitForRun below, after this assignment.
-      currentRunId = runResult.runId;
       if (options?.abortSignal?.aborted) {
-        void abortActiveRun();
+        return await finishCancelledBeforeRun();
       }
-
-      // Step 5: Wait until the embedded run actually settles. agent.wait needs a
-      // bounded RPC timeout, but an elapsed wait window only means "still
-      // running"; it must not be turned into a failed user response while the
-      // model continues calling tools in the background.
-      let waitResult: Awaited<ReturnType<PluginRuntime["subagent"]["waitForRun"]>>;
-      let elapsedWaitMs = 0;
-      // Keep cancellable waits bounded so failed aborts are retried and terminal
-      // confirmation is observed promptly, without abandoning the running task.
-      const waitWindowMs = options?.abortSignal ? Math.min(turnTimeoutMs, 2_000) : turnTimeoutMs;
-      while (true) {
-        const pollStartedAt = Date.now();
-        if (options?.abortSignal?.aborted) {
-          await abortActiveRun();
+      const dispatchId = randomUUID();
+      if (cancellation && !(await cancellation.claim(dispatchId))) {
+        const latest = await historyManager.getRecord(chatMsg.historyId, historyDbContext, true);
+        const current = readTurnMetadata(latest?.metadata);
+        if (
+          latest &&
+          latest.userId === userId &&
+          latest.sessionId === sessionId &&
+          !latest.response &&
+          !current?.rabbitRunId &&
+          !current?.completionStatus &&
+          current?.cancelRequested === true &&
+          current.cancellationStatus !== "cancelled"
+        ) {
+          return await finishCancelledBeforeRun();
         }
-        stage = "agent.wait";
-        waitResult = await runtime.subagent.waitForRun({
-          runId: runResult.runId,
-          timeoutMs: waitWindowMs,
-        });
-        // Gateway caches terminal timeouts too. Only a timeout without endedAt
-        // means the run is still pending; retrying a terminal timeout spins forever.
-        runSettled =
-          waitResult.status !== "timeout" ||
-          (typeof waitResult.endedAt === "number" && Number.isFinite(waitResult.endedAt));
-        creditExecutionSettled = runSettled;
-        if (options?.abortSignal?.aborted && runSettled) {
-          const pendingAbort = abortActiveRun();
-          if (pendingAbort) {
-            await pendingAbort;
-          }
-          const partialText = streamPusherCtx.streamPusher.getFullText().trim();
-          const stopped =
-            artifactLinks.sanitize(partialText || "输出已暂停。") + artifactLinks.deliveryLinks();
-          // Settlement is authoritative. Persist it before optional output/timeline
-          // cleanup: a failed write must not leave Stop polling forever after this
-          // consumer unregisters the turn and can no longer handle a retry.
-          await confirmCancellation(runResult.runId);
-          stage = "updateResponse";
-          await saveStoppedResponse(stopped);
-          stage = "finalize";
-          await persistTimeline("completed");
-          await persistUsage();
-          stage = "notifyFrontend";
-          await streamPusherCtx.streamPusher.finish();
-          logger.info(`[CHAT_PIPELINE] Cancelled: historyId=${chatMsg.historyId}`);
-          return stopped;
-        }
-        if (runSettled) {
-          break;
-        }
-        // Drain this attempt before the next polling window so an earlier
-        // failure cannot occupy the guard and suppress the next real retry.
-        if (options?.abortSignal?.aborted && abortAttemptState.pending) {
-          await abortAttemptState.pending;
-        }
-        // Never rely on the RPC to sleep: cached/early timeout responses may
-        // return immediately. Yield to the event loop before another attempt.
-        if (options?.abortSignal) {
-          const remainingMs = Math.max(0, waitWindowMs - (Date.now() - pollStartedAt));
-          if (remainingMs > 0) {
-            await new Promise<void>((resolve) => setTimeout(resolve, remainingMs));
-          }
-        }
-        elapsedWaitMs += waitWindowMs;
-        if (elapsedWaitMs % turnTimeoutMs < waitWindowMs) {
-          logger.info(
-            `[CHAT_PIPELINE] Subagent still running after ${Math.round(elapsedWaitMs / 1000)}s; ` +
-              `continuing to wait for runId=${runResult.runId}, historyId=${chatMsg.historyId}`,
+        return "";
+      }
+      boundRunId = dispatchId;
+      if (options?.abortSignal?.aborted) {
+        return await finishCancelledBeforeRun();
+      }
+      creditRun?.monitor(readCreditCost, () =>
+        options?.abortSignal?.aborted ? false : abortAgentHarnessRun(sessionKey),
+      );
+      creditExecutionStarted = true;
+      const outcome = await runWithCancellation({
+        signal: options?.abortSignal,
+        runId: dispatchId,
+        historyId: chatMsg.historyId,
+        policy: cancellation?.policy,
+        logger,
+        turnTimeoutMs,
+        abort: () => options?.abortRun?.(sessionKey) ?? false,
+        onStarted: (id) => {
+          currentRunId = id;
+          boundRunId = id;
+          stage = "agent.wait";
+        },
+        wait: (runId, timeoutMs) => runtime.subagent.waitForRun({ runId, timeoutMs }),
+        progress: (state) => {
+          void saveCancellation({ ...state, cancelRequested: true }, state.cancelRunId).catch(
+            () => {
+              logger.warn(
+                `[CHAT_PIPELINE] Cancellation progress unavailable historyId=${chatMsg.historyId}`,
+              );
+            },
           );
-        }
+        },
+        start: () =>
+          runtime.subagent.run({
+            idempotencyKey: dispatchId,
+            sessionKey,
+            message: `${inferredBuiltinSkillDirective}${ackDirective}${attachmentDirective}${certImageDirective}${memoryDirective}${citationDirective}${suhengWorkspaceContext}${suhengDesignContext}[userId:${userId}]${topicContext} ${turnSkillContext.message}${templateContext}${turnSkillContext.skillContext}`,
+            extraSystemPrompt: `${SUHENG_RUNTIME_SYSTEM_PROMPT}\n本轮独立输出目录：${executionWorkspace}。所有新建脚本、中间数据及成品均写入此目录。共享工作区 ${workspace} 的资料只读；修改旧报告须先复制到本轮目录。exec 默认工作目录为本轮目录；不要通过 cd 或绝对写入路径覆盖共享文件。已经发送、上传、提交的操作不可通过暂停撤销，结果未知时先查询状态，不要自动重复执行。`,
+            systemPromptMode: builtinSkillName ? "full" : "minimal",
+            bootstrapContextMode: "lightweight",
+            ...(chatMsg.skillRefs !== undefined
+              ? { skillFilter: [] }
+              : builtinSkillName
+                ? { skillFilter: [builtinSkillName] }
+                : {}),
+            deliver: false,
+          }),
+      });
+      const runResult = { runId: outcome.runId };
+      if (outcome.kind === "unconfirmed") {
+        await saveCancellation({ ...outcome.state, cancelRequested: true }, outcome.runId);
+        const lease = creditRun;
+        cancellation?.track(
+          {
+            historyId: chatMsg.historyId,
+            userId: chatMsg.userId,
+            sessionId: chatMsg.sessionId,
+            runId: outcome.runId,
+            sinceMs: Date.parse(outcome.state.cancelObservedAt),
+          },
+          async () => {
+            await persistUsage();
+            await lease?.settle(() => readCreditCost(true));
+          },
+        );
+        await persistPartialResponse();
+        await persistTimeline("completed");
+        return "输出已暂停。";
+      }
+      const waitResult = outcome.result;
+      creditExecutionSettled = true;
+      if (options?.abortSignal?.aborted) {
+        const partialText = streamPusherCtx.streamPusher.getFullText().trim();
+        const stopped =
+          artifactLinks.sanitize(partialText || "输出已暂停。") + artifactLinks.deliveryLinks();
+        await confirmCancellation(runResult.runId);
+        stage = "updateResponse";
+        await saveStoppedResponse(stopped);
+        stage = "finalize";
+        await persistTimeline("completed");
+        await persistUsage();
+        stage = "notifyFrontend";
+        await streamPusherCtx.streamPusher.finish();
+        logger.info(`[CHAT_PIPELINE] Cancelled: historyId=${chatMsg.historyId}`);
+        return stopped;
       }
 
       if (waitResult.status === "error" || waitResult.status === "timeout") {
@@ -1861,7 +1870,6 @@ export async function processChatMessage(
 
       return safeResponse;
     } finally {
-      options?.abortSignal?.removeEventListener("abort", abortActiveRun);
       unsubscribe();
       unregisterExecution();
       await disposeBrowserAssistance?.().catch(() => {
@@ -1873,6 +1881,28 @@ export async function processChatMessage(
   } catch (error) {
     // A socket reset can originate in MySQL, an agent RPC or another dependency;
     // its code alone says nothing about the browser's connection.
+    if (error instanceof PendingTopicCancellation) {
+      // The classifier ran before the main dispatch claim. Keep its reservation
+      // and session until the Gateway confirms the classifier actually ended.
+      creditExecutionStarted = true;
+      const { state, cleanup } = error;
+      const lease = creditRun;
+      await saveCancellation({ ...state, cancelRequested: true });
+      cancellation?.track(
+        {
+          historyId: chatMsg.historyId,
+          userId: chatMsg.userId,
+          sessionId: chatMsg.sessionId,
+          runId: state.cancelRunId,
+          sinceMs: Date.parse(state.cancelObservedAt),
+        },
+        async () => {
+          await lease?.settle(() => readCreditCost(true));
+          await cleanup();
+        },
+      );
+      return "输出已暂停。";
+    }
     if (stage === "prepare" && options?.abortSignal?.aborted) {
       return await finishCancelledBeforeRun();
     }
