@@ -80,8 +80,8 @@ function readElements(xml: string) {
     if (!box) {
       continue;
     }
-    const text = String(node["@_text"] ?? "");
-    const description = String(node["@_content-desc"] ?? "");
+    const text = typeof node["@_text"] === "string" ? node["@_text"] : "";
+    const description = typeof node["@_content-desc"] === "string" ? node["@_content-desc"] : "";
     const editable = node["@_class"] === "android.widget.EditText";
     const clickable = node["@_clickable"] === "true";
     if (!text && !description && !clickable && !editable) {
@@ -256,6 +256,7 @@ async function inputCommand(phone: Phone, action: Gesture, ui: ReturnType<typeof
       ];
     }
   }
+  throw new PhoneError("invalid_target", "Unsupported WeChat action.");
 }
 
 export async function operateWeChat(
@@ -275,10 +276,15 @@ export async function operateWeChat(
   try {
     await phone.checkUnlocked();
     if (action.action === "open") {
-      const launch = await phone.shell(
-        "am",
-        "start",
-        "-W",
+      // Launcher activities need not handle DEFAULT intents. Resolve without that
+      // requirement, then start the exact WeChat component for the current user.
+      const resolved = await phone.shell(
+        "cmd",
+        "package",
+        "resolve-activity",
+        "--brief",
+        "--user",
+        "current",
         "-a",
         "android.intent.action.MAIN",
         "-c",
@@ -286,10 +292,23 @@ export async function operateWeChat(
         "-p",
         WECHAT,
       );
+      const components = resolved
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^com\.tencent\.mm\/[A-Za-z0-9_.$]+$/.test(line));
+      const component = components[0];
+      if (!component || components.length !== 1 || /Error:|Exception/i.test(resolved)) {
+        throw new PhoneError(
+          "navigation_unconfirmed",
+          "Could not resolve a unique WeChat launcher for the current Android user.",
+        );
+      }
+      await phone.checkUnlocked();
+      const launch = await phone.shell("am", "start", "-W", "--user", "current", "-n", component);
       if (/Error:|Exception|unable to resolve/i.test(launch)) {
         throw new PhoneError(
           "navigation_unconfirmed",
-          "Could not launch WeChat. Check installation and unlock the phone.",
+          "Could not launch the resolved WeChat activity. Check the current Android user and phone.",
         );
       }
       await phone.pause(1000);

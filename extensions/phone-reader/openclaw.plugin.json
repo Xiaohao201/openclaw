@@ -8,6 +8,17 @@
     "properties": {
       "adbPath": { "type": "string", "minLength": 1 },
       "serial": { "type": "string", "minLength": 1 },
+      "wechatUiAllowedAgents": {
+        "type": "array",
+        "maxItems": 128,
+        "description": "Additional agents allowed to operate the Gateway phone without owner identity. Use exact lowercase agent IDs or a nonempty prefix ending in *. Omit for owner-only access. Tool policies and sandbox restrictions still apply.",
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9_-]*\\*?$"
+        }
+      },
       "apps": {
         "type": "array",
         "items": {

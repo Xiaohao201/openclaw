@@ -37,6 +37,43 @@ describe("WeChat server setup", () => {
     expect(result.config.plugins?.allow).toBeUndefined();
   });
 
+  it("adds explicit service-agent grants while preserving existing phone settings and grants", () => {
+    const previous: OpenClawConfig = {
+      plugins: {
+        entries: {
+          "phone-reader": {
+            enabled: true,
+            config: { serial: "phone", wechatUiAllowedAgents: ["service-a"] },
+          },
+        },
+      },
+      tools: { alsoAllow: ["group:plugins"] },
+    };
+    const original = structuredClone(previous);
+    const result = planWeChatSetup(previous, { allowAgents: ["rabbitmq-*"] });
+    expect(result.status).toBe("updated");
+    expect(result.config.plugins?.entries?.["phone-reader"]?.config).toEqual({
+      serial: "phone",
+      wechatUiAllowedAgents: ["service-a", "rabbitmq-*"],
+    });
+    expect(result.config.tools).toEqual(previous.tools);
+    expect(previous).toEqual(original);
+    expect(planWeChatSetup(result.config, { allowAgents: ["rabbitmq-*"] }).status).toBe(
+      "unchanged",
+    );
+    expect(planWeChatSetup(previous).config.plugins?.entries?.["phone-reader"]?.config).toEqual(
+      previous.plugins?.entries?.["phone-reader"]?.config,
+    );
+  });
+
+  it("does not grant service agents when WeChat is explicitly denied", () => {
+    const previous: OpenClawConfig = { tools: { deny: ["wechat_ui"] } };
+    expect(planWeChatSetup(previous, { allowAgents: ["rabbitmq-*"] })).toEqual({
+      status: "blocked",
+      config: previous,
+    });
+  });
+
   it("does not turn empty lists into restrictive policies", () => {
     const result = planWeChatSetup({ plugins: { allow: [] }, tools: { allow: [] } });
     expect(result.config.plugins?.allow).toEqual([]);

@@ -2,12 +2,16 @@ import { matchesGlob } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-runtime";
 import { enablePluginInConfig } from "openclaw/plugin-sdk/provider-web-fetch";
+import { wechatAllowedAgentsSchema } from "./wechat-access.js";
 
 const pluginId = "phone-reader";
 const toolName = "wechat_ui";
 const grants = [toolName, pluginId, "group:plugins"];
 
-export function planWeChatSetup(config: OpenClawConfig): {
+export function planWeChatSetup(
+  config: OpenClawConfig,
+  options: { allowAgents?: string[] } = {},
+): {
   status: "blocked" | "unchanged" | "updated";
   config: OpenClawConfig;
 } {
@@ -26,6 +30,26 @@ export function planWeChatSetup(config: OpenClawConfig): {
   // An empty plugin list is unrestricted. Adding just one ID would disable other plugins.
   if (config.plugins?.allow?.length === 0 && next.plugins) {
     next.plugins.allow = [];
+  }
+  const requestedAgents = wechatAllowedAgentsSchema.parse(options.allowAgents ?? []);
+  if (requestedAgents.length > 0) {
+    const entry = next.plugins?.entries?.[pluginId];
+    const existingAgents = wechatAllowedAgentsSchema.parse(
+      entry?.config?.wechatUiAllowedAgents ?? [],
+    );
+    const allowedAgents = wechatAllowedAgentsSchema.parse([
+      ...new Set([...existingAgents, ...requestedAgents]),
+    ]);
+    next.plugins = {
+      ...next.plugins,
+      entries: {
+        ...next.plugins?.entries,
+        [pluginId]: {
+          ...entry,
+          config: { ...entry?.config, wechatUiAllowedAgents: allowedAgents },
+        },
+      },
+    };
   }
   const { allow, alsoAllow, ...other } = tools;
   const existing = allow?.length ? allow : (alsoAllow ?? []);

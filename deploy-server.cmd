@@ -34,7 +34,7 @@ if exist "dist-runtime\extensions\leading-v2\openclaw.plugin.json" (
 )
 
 echo [openclaw-deploy] Configuring Phone Reader and WeChat.
-call pnpm exec tsx extensions/phone-reader/configure-wechat.ts
+call pnpm exec tsx extensions/phone-reader/configure-wechat.ts --allow-agent "rabbitmq-*"
 if errorlevel 1 goto :failed
 
 echo [openclaw-deploy] Restarting the Gateway.

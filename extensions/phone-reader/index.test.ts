@@ -74,6 +74,69 @@ describe("phone-reader registration", () => {
     expect(factory()({ sandboxed: true })).toBeNull();
     expect(factory()({})).toMatchObject({ name: "phone_read" });
   });
+  it("lets an explicitly configured RabbitMQ agent execute WeChat without owner privileges", async () => {
+    const registerTool = vi.fn();
+    plugin.register({
+      pluginConfig: { serial: "test", wechatUiAllowedAgents: ["rabbitmq-*"] },
+      registerTool,
+    } as unknown as OpenClawPluginApi);
+    const create = registerTool.mock.calls[1][0] as OpenClawPluginToolFactory;
+    const context = {
+      agentId: "rabbitmq-123",
+      sessionKey: "agent:rabbitmq-123:rabbitmq:123:conversation:turn:1",
+      senderIsOwner: false,
+      sandboxed: false,
+    };
+    const tool = create(context);
+    expect(tool).toMatchObject({ name: "wechat_ui", ownerOnly: false });
+    expect(context.senderIsOwner).toBe(false);
+    if (!tool || Array.isArray(tool)) {
+      throw new Error("Expected WeChat tool");
+    }
+    vi.mocked(operateWeChat).mockResolvedValueOnce({
+      screenId: "abc",
+      bounds: { left: 0, top: 0, width: 400, height: 800 },
+      elements: [{ ref: 1, x: 20, y: 50, text: "微信" }],
+      screenshot: undefined,
+      truncated: false,
+    });
+    expect((await tool.execute("test", { action: "open" })).details).toMatchObject({
+      screenId: "abc",
+    });
+    expect(operateWeChat).toHaveBeenCalledWith(
+      { action: "open" },
+      { serial: "test" },
+      undefined,
+      undefined,
+    );
+    expect(create({ ...context, sandboxed: true })).toBeNull();
+    for (const agentId of [undefined, "main", "rabbitmq-", "rabbitmq-123-extra:other"]) {
+      expect(create({ ...context, agentId })).toBeNull();
+    }
+  });
+  it("matches exact agent grants without inferring authority from the session name", () => {
+    const registerTool = vi.fn();
+    plugin.register({
+      pluginConfig: { wechatUiAllowedAgents: ["service-a"] },
+      registerTool,
+    } as unknown as OpenClawPluginApi);
+    const create = registerTool.mock.calls[1][0] as OpenClawPluginToolFactory;
+    expect(create({ agentId: "service-a", senderIsOwner: false })).toMatchObject({
+      name: "wechat_ui",
+      ownerOnly: false,
+    });
+    expect(create({ agentId: "service-a-extra", senderIsOwner: false })).toBeNull();
+    expect(create({ agentId: "main", sessionKey: "agent:service-a:main" })).toBeNull();
+    expect(create({ agentId: "main", senderIsOwner: true })).toMatchObject({ ownerOnly: true });
+  });
+  it.each(["*", "", "service:*", "service?", "SERVICE-A", "service-a "])(
+    "rejects invalid agent grants: %j",
+    (pattern) => {
+      expect(plugin.configSchema.safeParse?.({ wechatUiAllowedAgents: [pattern] }).success).toBe(
+        false,
+      );
+    },
+  );
   it("wraps phone text as untrusted and preserves source limitations", async () => {
     vi.mocked(readPhone).mockResolvedValue({
       source: "phone",

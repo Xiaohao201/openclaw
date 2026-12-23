@@ -21,6 +21,8 @@ function phone() {
     policy: "showing=false",
     keyboard: "com.android.adbkeyboard/.AdbIME",
     devices: "phone device",
+    activity:
+      "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.tencent.mm/.ui.LauncherUI",
     launch: "",
     beforeInput: () => {},
     afterInput: () => {},
@@ -50,6 +52,9 @@ function phone() {
     }
     if (command.startsWith("am start ")) {
       return state.launch;
+    }
+    if (command.startsWith("cmd package resolve-activity ")) {
+      return state.activity;
     }
     if (/^(input |am broadcast )/.test(command)) {
       state.afterInput();
@@ -136,9 +141,7 @@ describe("WeChat on the Gateway phone", () => {
   it("opens only WeChat, taps a current element, and types Unicode into the focused field", async () => {
     const p = phone();
     const screen = await p.call({ action: "open" });
-    expect(p.commands).toContain(
-      "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.tencent.mm",
-    );
+    expect(p.commands).toContain("am start -W --user current -n com.tencent.mm/.ui.LauncherUI");
     expect(screen.elements).toMatchObject([
       { ref: 1, text: "搜索" },
       { ref: 2, description: "通讯录" },
@@ -161,6 +164,38 @@ describe("WeChat on the Gateway phone", () => {
     );
     expect(p.commands.filter((cmd) => cmd.startsWith("rm -f "))).toHaveLength(5);
     expect(p.release).toHaveBeenCalledTimes(3);
+  });
+
+  it("starts the resolved WeChat launcher even when it is not the default activity", async () => {
+    const p = phone();
+    p.state.activity = "com.tencent.mm/com.tencent.mm.ui.CustomLauncher";
+    p.state.launch =
+      "Warning: Activity not started, its current task has been brought to the front\nStatus: ok";
+    const result = await p.call({ action: "open" });
+    expect(result.elements[0]).toMatchObject({ text: "搜索" });
+    expect(p.commands).toContain(
+      "cmd package resolve-activity --brief --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.tencent.mm",
+    );
+    expect(p.commands).toContain(
+      "am start -W --user current -n com.tencent.mm/com.tencent.mm.ui.CustomLauncher",
+    );
+  });
+
+  it.each([
+    "",
+    "No activity found",
+    "other.app/.LauncherUI",
+    "com.tencent.mm/.ui.LauncherUI\ncom.tencent.mm/.ui.OtherLauncher",
+    "com.tencent.mm/.ui.LauncherUI; input tap 1 1",
+    "Error: unable to resolve\ncom.tencent.mm/.ui.LauncherUI",
+  ])("does not launch an unresolved, ambiguous or invalid component (%#)", async (activity) => {
+    const p = phone();
+    p.state.activity = activity;
+    await expect(p.call({ action: "open" })).rejects.toMatchObject({
+      code: "navigation_unconfirmed",
+    });
+    expect(p.commands.some((command) => command.startsWith("am start "))).toBe(false);
+    expect(p.release).toHaveBeenCalledOnce();
   });
 
   it("supports in-window gestures, optional screenshots, and Back", async () => {
