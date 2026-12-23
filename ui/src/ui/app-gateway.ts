@@ -48,6 +48,7 @@ import type { Tab } from "./navigation.ts";
 import type { UiSettings } from "./storage.ts";
 import type {
   AgentsListResult,
+  GatewaySessionRow,
   PresenceEntry,
   HealthSummary,
   StatusSummary,
@@ -224,7 +225,82 @@ function applySessionDefaults(host: GatewayHost, defaults?: SessionDefaultsSnaps
   }
 }
 
+const pendingSessionLists = new WeakMap<GatewayHost, ReturnType<typeof setTimeout>>();
+
+function scheduleSessionList(host: GatewayHost) {
+  if (pendingSessionLists.has(host)) {
+    return;
+  }
+  const client = host.client;
+  // Do not debounce indefinitely: sustained activity must still refresh missing rows.
+  const timer = setTimeout(
+    () => {
+      pendingSessionLists.delete(host);
+      if (!host.connected || host.client !== client) {
+        return;
+      }
+      const state = host as unknown as SessionsState;
+      if (state.sessionsLoading) {
+        scheduleSessionList(host);
+        return;
+      }
+      void loadSessions(state);
+    },
+    host.tab === "sessions" ? 1_000 : 10_000,
+  );
+  pendingSessionLists.set(host, timer);
+}
+
+function handleSessionChange(host: GatewayHost, payload: unknown) {
+  const state = host as unknown as SessionsState;
+  const event = payload as
+    | { sessionKey?: string; phase?: string; reason?: string; session?: GatewaySessionRow }
+    | undefined;
+  const row = event?.session;
+  const result = state.sessionsResult;
+  if (
+    !state.sessionsLoading &&
+    result &&
+    row &&
+    row.key === event?.sessionKey &&
+    typeof row.updatedAt === "number" &&
+    row.kind &&
+    event.phase &&
+    !event.reason
+  ) {
+    const index = result.sessions.findIndex((item) => item.key === row.key);
+    const previous = result.sessions[index];
+    if (
+      previous &&
+      previous.sessionId === row.sessionId &&
+      previous.compactionCheckpointCount === row.compactionCheckpointCount &&
+      previous.latestCompactionCheckpoint?.checkpointId ===
+        row.latestCompactionCheckpoint?.checkpointId &&
+      previous.latestCompactionCheckpoint?.createdAt ===
+        row.latestCompactionCheckpoint?.createdAt &&
+      previous.spawnedBy === row.spawnedBy
+    ) {
+      if ((previous.updatedAt ?? 0) > row.updatedAt) {
+        return;
+      }
+      // The push only knows the local store. Keep children discovered in other stores.
+      const sessions = result.sessions.slice();
+      sessions[index] = { ...row, childSessions: previous.childSessions ?? row.childSessions };
+      sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      state.sessionsResult = { ...result, sessions };
+      return;
+    }
+  }
+  if (!state.sessionsLoading && event?.reason === "patch") {
+    void loadSessions(state);
+    return;
+  }
+  scheduleSessionList(host);
+}
+
 export function connectGateway(host: GatewayHost, options?: ConnectGatewayOptions) {
+  clearTimeout(pendingSessionLists.get(host));
+  pendingSessionLists.delete(host);
   const shutdownHost = host as GatewayHostWithShutdownMessage;
   const reconnectReason = options?.reason ?? "initial";
   shutdownHost.pendingShutdownMessage = null;
@@ -520,7 +596,7 @@ function handleGatewayEventUnsafe(host: GatewayHost, evt: GatewayEventFrame) {
   }
 
   if (evt.event === "sessions.changed") {
-    void loadSessions(host as unknown as SessionsState);
+    handleSessionChange(host, evt.payload);
     return;
   }
 

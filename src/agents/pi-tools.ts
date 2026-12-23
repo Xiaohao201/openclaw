@@ -3,8 +3,9 @@ import type { ModelCompatConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolLoopDetectionConfig } from "../config/types.tools.js";
 import { resolveMergedSafeBinProfileFixtures } from "../infra/exec-safe-bin-runtime-policy.js";
-import { logInfo, logWarn } from "../logger.js";
-import { formatToolAvailability } from "../logging/tool-availability.js";
+import { logWarn } from "../logger.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { debugToolAvailability, formatToolAvailability } from "../logging/tool-availability.js";
 import { getPluginToolMeta } from "../plugins/tools.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
 import {
@@ -73,6 +74,7 @@ function isOpenAIProvider(provider?: string) {
   return normalized === "openai" || normalized === "openai-codex";
 }
 
+const toolLog = createSubsystemLogger("agent/tools");
 const MEMORY_FLUSH_ALLOWED_TOOL_NAMES = new Set(["read", "write"]);
 
 function createLazyExecTool(defaults?: ExecToolDefaults): AnyAgentTool {
@@ -676,7 +678,7 @@ export function createOpenClawCodingTools(options?: {
     if (before && before.length === available.length) {
       return;
     }
-    logInfo(
+    debugToolAvailability(toolLog, () =>
       formatToolAvailability({
         stage,
         available: available.map((tool) => tool.name),
@@ -695,10 +697,14 @@ export function createOpenClawCodingTools(options?: {
     tools: toolsByAuthorization,
     toolMeta: (tool) => getPluginToolMeta(tool),
     warn: logWarn,
-    onFilter: (event) =>
-      logInfo(
-        `tool-availability ${JSON.stringify({ runId: options?.runId, sessionKey: options?.sessionKey, ...event })}`,
-      ),
+    onFilter: toolLog.isEnabled("debug")
+      ? (event) =>
+          debugToolAvailability(toolLog, () => ({
+            runId: options?.runId,
+            sessionKey: options?.sessionKey,
+            ...event,
+          }))
+      : undefined,
     steps: [
       ...buildDefaultToolPolicyPipelineSteps({
         profilePolicy: profilePolicyWithAlsoAllow,

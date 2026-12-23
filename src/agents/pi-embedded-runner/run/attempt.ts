@@ -16,7 +16,10 @@ import {
   ensureGlobalUndiciStreamTimeouts,
 } from "../../../infra/net/undici-global-dispatcher.js";
 import { materializeSkillsForUser, resolveSkillUserId } from "../../../infra/skills-mysql.js";
-import { formatToolAvailability } from "../../../logging/tool-availability.js";
+import {
+  debugToolAvailability,
+  formatToolAvailability,
+} from "../../../logging/tool-availability.js";
 import { MAX_IMAGE_BYTES } from "../../../media/constants.js";
 import {
   isOllamaCompatProvider,
@@ -422,16 +425,21 @@ export async function runEmbeddedAttempt(
     // into the real workspace so `read`/`exec` can use them. Best-effort: on DB
     // failure we fall back to filesystem skills below.
     const skillUserId = resolveSkillUserId(params.sessionKey, sessionAgentId);
+    // Carry this run's result explicitly. Another account can prime the legacy
+    // process cache while this run is awaiting its DB or filesystem operations.
+    let materializedSkills: Awaited<ReturnType<typeof materializeSkillsForUser>> | undefined;
     if (skillUserId) {
       try {
-        await materializeSkillsForUser(effectiveWorkspace, skillUserId);
+        materializedSkills = await materializeSkillsForUser(effectiveWorkspace, skillUserId);
       } catch (err) {
+        materializedSkills = [];
         log.warn(
           `[skills-db] materialize failed for user=${skillUserId}: ${formatErrorMessage(err)}`,
         );
       }
     }
     const { shouldLoadSkillEntries, skillEntries } = resolveEmbeddedRunSkillEntries({
+      materializedSkills,
       workspaceDir: effectiveWorkspace,
       config: params.config,
       agentId: sessionAgentId,
@@ -589,7 +597,7 @@ export async function runEmbeddedAttempt(
           if (params.toolsAllow && params.toolsAllow.length > 0) {
             const allowSet = new Set(params.toolsAllow);
             const allowed = allTools.filter((tool) => allowSet.has(tool.name));
-            log.info(
+            debugToolAvailability(log, () =>
               formatToolAvailability({
                 stage: "run-toolsAllow",
                 available: allowed.map((tool) => tool.name),
@@ -658,7 +666,7 @@ export async function runEmbeddedAttempt(
       tools: effectiveTools,
       clientTools,
     });
-    log.info(
+    debugToolAvailability(log, () =>
       formatToolAvailability({
         stage: params.disableTools
           ? "model-tools-disabled"

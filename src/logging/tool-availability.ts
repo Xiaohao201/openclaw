@@ -1,3 +1,15 @@
+/** The catalog can be large. Even sorting and redacting names is debug-only. */
+export function debugToolAvailability(
+  logger: { isEnabled: (level: "debug") => boolean; debug: (message: string) => void },
+  build: () => string | Record<string, unknown>,
+) {
+  if (!logger.isEnabled("debug")) {
+    return;
+  }
+  const event = build();
+  logger.debug(typeof event === "string" ? event : `tool-availability ${JSON.stringify(event)}`);
+}
+
 /** Names and policy stages only: never log tool arguments, schemas, or credentials. */
 export function formatToolAvailability(params: {
   stage: string;

@@ -2,7 +2,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { closePool, materializeSkillsForUser, type SkillRow } from "./skills-mysql.js";
+import { getSkillsDbCachedUserId } from "./skills-db-cache.js";
+import {
+  closePool,
+  invalidateSkillsMaterializeCache,
+  materializeSkillsForUser,
+  type SkillRow,
+} from "./skills-mysql.js";
 
 const db = vi.hoisted(() => ({ execute: vi.fn(), end: vi.fn() }));
 vi.mock("mysql2/promise", () => ({ default: { createPool: () => db } }));
@@ -14,6 +20,51 @@ afterEach(async () => {
     await fs.rm(directory, { recursive: true, force: true });
   }
   vi.clearAllMocks();
+});
+
+it("does not let a stale lookup repopulate the cache after invalidation", async () => {
+  let signalStart!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => {
+    signalStart = resolve;
+  });
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let lookups = 0;
+  db.execute.mockImplementation(async (sql: string) => {
+    if (sql.includes("FROM skills") && ++lookups === 1) {
+      signalStart();
+      await blocked;
+    }
+    return [[]];
+  });
+  const first = materializeSkillsForUser("workspace", "42");
+  await started;
+  invalidateSkillsMaterializeCache();
+  const second = materializeSkillsForUser("workspace", "42");
+  release();
+  await Promise.all([first, second]);
+  await materializeSkillsForUser("workspace", "42");
+  expect(lookups).toBe(2);
+});
+
+it("coalesces simultaneous work per user and workspace, and expires all keys on invalidation", async () => {
+  db.execute.mockResolvedValue([[]]);
+  const load = (workspace = "workspace-a", user = "11") =>
+    materializeSkillsForUser(workspace, user);
+  const queries = () =>
+    db.execute.mock.calls.filter(([sql]) => String(sql).includes("FROM skills")).length;
+  await Promise.all([load(), load(), load()]);
+  expect(queries()).toBe(1);
+  await load("workspace-b");
+  await load("workspace-a", "12");
+  await load();
+  expect(queries()).toBe(3);
+  expect(getSkillsDbCachedUserId()).toBe(11);
+  invalidateSkillsMaterializeCache();
+  await load();
+  expect(queries()).toBe(4);
 });
 
 it("materializes new public skills without a bundled folder and preserves prompt order across turns", async () => {
@@ -52,11 +103,14 @@ it("materializes new public skills without a bundled folder and preserves prompt
   }
   // Expire the per-turn cache without sleeping; the database returns a new order.
   rows = rows.toReversed();
+  const file = first[0].skill.filePath;
+  await fs.utimes(file, 1, 1);
   const now = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(now + 6000);
   try {
     const second = await materializeSkillsForUser(workspace, "999");
     expect(second).toEqual(first);
+    expect((await fs.stat(file)).mtimeMs).toBe(1000);
   } finally {
     clock.mockRestore();
   }

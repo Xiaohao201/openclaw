@@ -250,6 +250,43 @@ async function expectManifestId(tmp: string, relativePath: string, id: string) {
 }
 
 describe("run-node script", () => {
+  it.each(["install", "run", "status"])(
+    "refreshes stale Control UI only for gateway startup (%s)",
+    async (action) => {
+      await withTempDir({ prefix: "openclaw-run-node-ui-" }, async (tmp) => {
+        const index = "dist/control-ui/index.html";
+        const source = "ui/src/ui/app-gateway.ts";
+        await setupTrackedProject(tmp, {
+          files: { [index]: "<html></html>", [source]: "export {};" },
+          oldPaths: [ROOT_TSCONFIG, ROOT_PACKAGE, index],
+          buildPaths: [BUILD_STAMP, DIST_ENTRY],
+          newPaths: [source],
+        });
+        const { spawnCalls, spawn, spawnSync } = createSpawnRecorder({
+          gitHead: "abc123",
+          gitStatus: "",
+        });
+        const options = {
+          cwd: tmp,
+          args: ["gateway", action],
+          spawn,
+          spawnSync,
+          env: { ...process.env, OPENCLAW_RUNNER_LOG: "0" },
+          runRuntimePostBuild: () => {},
+        };
+        const start = () => runNodeMain(options);
+        expect(await start()).toBe(0);
+        const uiBuild = [process.execPath, "scripts/ui.js", "build"];
+        const launch = [process.execPath, "openclaw.mjs", "gateway", action];
+        expect(spawnCalls).toEqual(action === "status" ? [launch] : [uiBuild, launch]);
+        spawnCalls.length = 0;
+        await touchProjectFiles(tmp, [index], NEW_TIME);
+        expect(await start()).toBe(0);
+        expect(spawnCalls).toEqual([launch]);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")(
     "preserves control-ui assets by building with tsdown --no-clean",
     async () => {

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import * as runState from "../agents/subagent-registry-state.js";
 import {
   addSubagentRunForTests,
   resetSubagentRegistryForTests,
@@ -9,7 +10,11 @@ import {
 import type { OpenClawConfig } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
 import * as transcriptReaders from "./session-utils.fs.js";
-import { buildGatewaySessionRow, listSessionsFromStore } from "./session-utils.js";
+import {
+  buildGatewaySessionRow,
+  listSessionsFromStore,
+  listSessionsFromStoreAsync,
+} from "./session-utils.js";
 
 function createModelDefaultsConfig(params: {
   primary: string;
@@ -211,6 +216,44 @@ describe("listSessionsFromStore search", () => {
       expect(titles).toHaveBeenCalledTimes(20);
     },
   );
+
+  test("yields on large cold lists and returns the same sorted rows", async () => {
+    const store = Object.fromEntries(
+      Array.from({ length: 48 }, (_, i) => [
+        `agent:main:test-${i}`,
+        { sessionId: String(i), updatedAt: i },
+      ]),
+    );
+    vi.spyOn(transcriptReaders, "readLatestSessionUsageFromTranscript").mockReturnValue(null);
+    const params = { cfg: baseCfg, storePath: "/tmp/sessions.json", store, opts: { limit: 40 } };
+    const tick = vi.fn();
+    const timer = setImmediate(tick);
+    try {
+      const result = await listSessionsFromStoreAsync(params);
+      expect(tick).toHaveBeenCalledOnce();
+      expect(result.sessions).toEqual(listSessionsFromStore(params).sessions);
+    } finally {
+      clearImmediate(timer);
+    }
+  });
+
+  test("reads one registry snapshot per list, even when filtering by owner", () => {
+    const snapshot = vi.spyOn(runState, "getSubagentRunsSnapshotForRead");
+    const store = Object.fromEntries(
+      Array.from({ length: 50 }, (_, i) => [
+        `agent:main:item-${i}`,
+        { sessionId: String(i), updatedAt: i, spawnedBy: "agent:main:parent" },
+      ]),
+    );
+    const result = listSessionsFromStore({
+      cfg: baseCfg,
+      storePath: "/tmp/sessions.json",
+      store,
+      opts: { spawnedBy: "agent:main:parent" },
+    });
+    expect(result.count).toBe(50);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+  });
 
   test("keeps cross-agent children outside the page and stable timestamp ties", () => {
     const store: Record<string, SessionEntry> = {

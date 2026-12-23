@@ -14,14 +14,19 @@ import type {
 } from "../agents/skills/types.js";
 import { loadConfig } from "../config/config.js";
 import { parseFrontmatterBlock } from "../markdown/frontmatter.js";
-import { mkdirPathWithinRoot, readFileWithinRoot, writeFileWithinRoot } from "./fs-safe.js";
+import { mkdirPathWithinRoot, readFileWithinRoot } from "./fs-safe.js";
 import { acquireMysqlPool } from "./mysql-pool.js";
 import { saveCatalogSkillDirect, type CatalogWriteRequest } from "./skill-catalog-store.js";
 import {
   observeSkillMaterialization,
   type SkillMaterializeTiming,
 } from "./skill-materialize-timing.js";
-import { getManagedResourcePaths, syncSkillResourceFiles } from "./skill-resource-files.js";
+import {
+  getManagedResourcePaths,
+  skillFileMatches,
+  syncSkillFile,
+  syncSkillResourceFiles,
+} from "./skill-resource-files.js";
 import {
   readSkillResources,
   replaceSkillResources,
@@ -179,9 +184,7 @@ export async function closePool(): Promise<void> {
   }
   cachedEntries = null;
   publicSkillsSeeded = false;
-  materializedKey = null;
-  materializedAt = 0;
-  lastFailureAt = 0;
+  invalidateSkillsMaterializeCache();
 }
 
 function extractBundledSkillDescription(content: string): string {
@@ -543,6 +546,9 @@ export async function createSkill(
   if (!inserted) {
     throw new Error("Failed to retrieve inserted skill");
   }
+  if (!connection) {
+    invalidateSkillsMaterializeCache();
+  }
   return inserted;
 }
 
@@ -663,6 +669,9 @@ export async function updateSkill(
     throw new Error("Skill changed during update; reload before saving");
   }
 
+  if (!connection) {
+    invalidateSkillsMaterializeCache();
+  }
   return getSkillById(id, userId, connection);
 }
 
@@ -673,6 +682,9 @@ export async function deleteSkill(id: number, userId: number): Promise<boolean> 
     "DELETE FROM skills WHERE id = ? AND user_id = ?",
     [id, userId],
   );
+  if (result.affectedRows > 0) {
+    invalidateSkillsMaterializeCache();
+  }
   return result.affectedRows > 0;
 }
 
@@ -733,13 +745,32 @@ export function sanitizeSkillSegment(value: string | null | undefined): string {
   return base.replaceAll(/[^\w.-]/g, "_");
 }
 
-// Skip re-fetching/re-writing within a short window for the same (user, workspace).
-let materializedKey: string | null = null;
-let materializedAt = 0;
-// After a failure (DB down/misconfigured), back off so we do not retry — and
-// re-block — the turn path on every message.
-let lastFailureAt = 0;
+type MaterializedSkills = { entries: SkillEntry[]; loadedAt: number; failedAt?: number };
+const recent = new Map<string, MaterializedSkills>();
+const pending = new Map<
+  string,
+  { generation: number; result: Promise<SkillEntry[]>; done: Promise<void> }
+>();
+let generation = 0;
 const FAILURE_COOLDOWN_MS = 60_000;
+
+function remember(key: string, snapshot: MaterializedSkills) {
+  recent.delete(key);
+  recent.set(key, snapshot);
+  if (recent.size > 128) {
+    const oldest = recent.keys().next();
+    if (!oldest.done) {
+      recent.delete(oldest.value);
+    }
+  }
+}
+
+function primeMaterializedSkills(snapshot: MaterializedSkills, userId: number) {
+  cachedEntries = snapshot.entries;
+  cacheLoadTime = snapshot.loadedAt;
+  setSkillsDbCache(snapshot.entries, userId);
+  return snapshot.entries;
+}
 
 /**
  * Force the next `materializeSkillsForUser` call to re-fetch from the DB instead
@@ -749,8 +780,10 @@ const FAILURE_COOLDOWN_MS = 60_000;
  * very next turn's skills snapshot (no gateway restart required).
  */
 export function invalidateSkillsMaterializeCache(): void {
-  materializedKey = null;
-  materializedAt = 0;
+  generation++;
+  recent.clear();
+  cachedEntries = null;
+  setSkillsDbCache(null);
   cacheLoadTime = 0;
 }
 
@@ -786,38 +819,68 @@ export async function materializeSkillsForUser(
     return [];
   }
 
-  const key = `${numericUserId}::${workspaceDir}`;
-  if (
-    !unifiedSkillsEnabled() &&
-    key === materializedKey &&
-    Date.now() - materializedAt < CACHE_TTL_MS &&
-    cachedEntries
-  ) {
-    return cachedEntries;
-  }
-
-  // Recently failed (DB unreachable/misconfigured): skip without re-blocking the
-  // turn. Degrade to whatever was last materialized, or to filesystem skills.
-  if (!unifiedSkillsEnabled() && Date.now() - lastFailureAt < FAILURE_COOLDOWN_MS) {
-    return key === materializedKey && getSkillsDbCachedUserId() === numericUserId
-      ? (cachedEntries ?? [])
-      : [];
-  }
-
-  try {
-    return await observeSkillMaterialization(numericUserId, (timing) =>
-      doMaterializeSkills(workspaceDir, numericUserId, key, timing),
+  // Each unified selection must recheck the current catalog grants, including
+  // a new selection that overlaps an earlier one.
+  if (unifiedSkillsEnabled()) {
+    return observeSkillMaterialization(numericUserId, (timing) =>
+      doMaterializeSkills(workspaceDir, numericUserId, timing),
     );
-  } catch (err) {
-    lastFailureAt = Date.now();
-    throw err;
   }
+
+  const key = `${numericUserId}::${path.resolve(workspaceDir)}`;
+  const cached = recent.get(key);
+  if (
+    cached &&
+    (Date.now() - cached.loadedAt < CACHE_TTL_MS ||
+      (cached.failedAt !== undefined && Date.now() - cached.failedAt < FAILURE_COOLDOWN_MS))
+  ) {
+    return primeMaterializedSkills(cached, numericUserId);
+  }
+
+  const prior = pending.get(key);
+  const version = generation;
+  if (prior?.generation === version) {
+    return prior.result;
+  }
+  // The 12s timer bounds the caller only. Keep ownership until the real writes
+  // finish, including across invalidations, so an older write cannot win a race.
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const result = observeSkillMaterialization(numericUserId, async (timing) => {
+    try {
+      await prior?.done;
+      const entries = await doMaterializeSkills(workspaceDir, numericUserId, timing);
+      if (version === generation && !unifiedSkillsEnabled()) {
+        const snapshot = { entries, loadedAt: Date.now() };
+        remember(key, snapshot);
+        primeMaterializedSkills(snapshot, numericUserId);
+      }
+      return entries;
+    } finally {
+      finish();
+      if (pending.get(key)?.done === done) {
+        pending.delete(key);
+      }
+    }
+  }).catch((error: unknown) => {
+    if (version === generation) {
+      remember(key, {
+        entries: cached?.entries ?? [],
+        loadedAt: cached?.loadedAt ?? 0,
+        failedAt: Date.now(),
+      });
+    }
+    throw error;
+  });
+  pending.set(key, { generation: version, result, done });
+  return result;
 }
 
 async function doMaterializeSkills(
   workspaceDir: string,
   numericUserId: number,
-  key: string,
   timing: SkillMaterializeTiming,
 ): Promise<SkillEntry[]> {
   const p = getPool();
@@ -869,12 +932,6 @@ async function doMaterializeSkills(
             String(row.current_version),
           )
         : path.join(isPublicSkill ? publicSkillsRoot : skillsRoot, safeName);
-      if (bundledSkillsDir && isPublicSkill && publicSkillNames.has(rowSlug(row))) {
-        await fs.cp(path.join(bundledSkillsDir, rowSlug(row)), baseDir, {
-          recursive: true,
-          force: true,
-        });
-      }
       if (unified) {
         await mkdirPathWithinRoot({
           rootDir: workspaceDir,
@@ -887,6 +944,26 @@ async function doMaterializeSkills(
         throw new Error("Skill directory cannot be a symlink");
       }
       const skillMdPath = path.join(baseDir, "SKILL.md");
+      if (bundledSkillsDir && isPublicSkill && publicSkillNames.has(rowSlug(row))) {
+        await fs.cp(path.join(bundledSkillsDir, rowSlug(row)), baseDir, {
+          recursive: true,
+          force: true,
+          filter: async (source, destination) => {
+            // The DB owns SKILL.md. Copy only changed bundled attachments.
+            if (destination === skillMdPath) {
+              return false;
+            }
+            if (!(await fs.lstat(source)).isFile()) {
+              return true;
+            }
+            return !(await skillFileMatches(
+              baseDir,
+              path.relative(baseDir, destination),
+              await fs.readFile(source),
+            ));
+          },
+        });
+      }
       const resources = resourcesBySkill.get(row.id) ?? [];
       const managedPaths = new Set(
         (await getManagedResourcePaths(baseDir)).map((file) => file.toLowerCase()),
@@ -919,15 +996,11 @@ async function doMaterializeSkills(
           continue;
         }
         const scriptPath = path.join(baseDir, safeScript);
-        if (unified) {
-          await writeFileWithinRoot({
-            rootDir: workspaceDir,
-            relativePath: path.relative(workspaceDir, scriptPath),
-            data: script.script_content ?? "",
-          });
-        } else {
-          await fs.writeFile(scriptPath, script.script_content ?? "", "utf8");
-        }
+        await syncSkillFile({
+          rootDir: workspaceDir,
+          relativePath: path.relative(workspaceDir, scriptPath),
+          data: script.script_content ?? "",
+        });
         // Unified scripts are archived data. Only the legacy path marks scripts executable.
         if (!unified && process.platform !== "win32") {
           try {
@@ -938,7 +1011,7 @@ async function doMaterializeSkills(
         }
       }
       await syncSkillResourceFiles(baseDir, resources);
-      await writeFileWithinRoot({
+      await syncSkillFile({
         rootDir: baseDir,
         relativePath: "SKILL.md",
         data: withStorageSkillIdentity(
@@ -951,12 +1024,6 @@ async function doMaterializeSkills(
       entries.push(rowToSkillEntry(row, { filePath: skillMdPath, baseDir }));
     }
 
-    cachedEntries = entries;
-    setSkillsDbCache(entries, numericUserId);
-    cacheLoadTime = Date.now();
-    materializedKey = key;
-    materializedAt = Date.now();
-    lastFailureAt = 0;
     return entries;
   });
 }

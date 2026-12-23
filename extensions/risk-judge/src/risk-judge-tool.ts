@@ -145,6 +145,8 @@ export function createRiskJudgeToolFactory(api: OpenClawPluginApi) {
         try {
           const run = await subagent.run({
             sessionKey,
+            // The waiting parent may already occupy the last main-lane slot.
+            lane: "subagent",
             message: userMessage,
             extraSystemPrompt,
             // Internal grading must not delegate back to risk_judge or another agent.

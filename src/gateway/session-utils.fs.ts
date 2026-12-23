@@ -565,6 +565,12 @@ function extractLatestUsageFromTranscriptChunk(
   return snapshot;
 }
 
+// Cache the small usage summary only. The transcript itself can be many MB.
+const usageSnapshots = new Map<
+  string,
+  { signature: string; usage: SessionTranscriptUsageSnapshot | null }
+>();
+
 export function readLatestSessionUsageFromTranscript(
   sessionId: string,
   storePath: string | undefined,
@@ -581,8 +587,21 @@ export function readLatestSessionUsageFromTranscript(
     if (stat.size === 0) {
       return null;
     }
-    const chunk = fs.readFileSync(fd, "utf-8");
-    return extractLatestUsageFromTranscriptChunk(chunk);
+    const signature = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+    const cached = usageSnapshots.get(filePath);
+    if (cached?.signature === signature) {
+      return cached.usage ? { ...cached.usage } : null;
+    }
+    const usage = extractLatestUsageFromTranscriptChunk(fs.readFileSync(fd, "utf-8"));
+    usageSnapshots.delete(filePath);
+    if (usageSnapshots.size >= MAX_SESSION_TITLE_FIELDS_CACHE_ENTRIES) {
+      const oldest = usageSnapshots.keys().next();
+      if (!oldest.done) {
+        usageSnapshots.delete(oldest.value);
+      }
+    }
+    usageSnapshots.set(filePath, { signature, usage });
+    return usage ? { ...usage } : null;
   });
 }
 

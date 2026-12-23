@@ -66,6 +66,7 @@ describe("risk_judge tool", () => {
       expect(result.details).toMatchObject({ success: true, risk_level: "黄色预警" });
       expect(subagent.run).toHaveBeenCalledTimes(1);
       const run = subagent.run.mock.calls[0][0];
+      expect(run).toMatchObject({ lane: "subagent", deliver: false });
       if (enablePrecedentRag) {
         expect(run.toolsAllow).toEqual(["milvus_search", "milvus_upsert"]);
         expect(run.disableTools).not.toBe(true);
