@@ -84,25 +84,52 @@ guarantee. Custom ports, embedded credentials, and non-HTTP(S) input are rejecte
 The optional `wechat_ui` tool controls the visible WeChat app (`com.tencent.mm`)
 on the phone attached to the Gateway. It uses the same ADB settings and device lock
 as `phone_read`. It does not need the OpenClaw Android app or the WeChat bot channel.
-It requires an unsandboxed session with an owner sender.
+It requires an unsandboxed session. By default, only owner senders can use it.
+The host can additionally grant this tool to selected service agents through
+`plugins.entries.phone-reader.config.wechatUiAllowedAgents`. Each entry is an
+exact lowercase agent ID or a nonempty prefix ending in `*`, such as `service-*`.
+The grant covers all sessions running as a matching agent and gives access to the
+shared phone's logged-in WeChat app. It does not make the sender an owner or grant
+other owner-only tools. Tool allow/deny policies still apply; a sandboxed session
+cannot use the phone even when its agent is listed.
 
-The Windows source deployment helper (`deploy-server.cmd`) runs the setup command
-below before restarting the Gateway. For other deployment methods, run it once
+The Windows source deployment helper (`deploy-server.cmd`) runs setup with
+`--allow-agent "rabbitmq-*"` before restarting the Gateway. This permits the
+RabbitMQ consumer's per-user agents to use WeChat without requiring a Dashboard
+owner session. For other deployment methods, run setup once
 after building, using the same account and configuration as the Gateway:
 
 ```sh
 pnpm exec tsx extensions/phone-reader/configure-wechat.ts
 ```
 
+To authorize RabbitMQ business prompts, use:
+
+```sh
+pnpm exec tsx extensions/phone-reader/configure-wechat.ts --allow-agent "rabbitmq-*"
+```
+
+To limit access to particular business accounts, pass their exact agent IDs instead,
+for example `--allow-agent rabbitmq-123 --allow-agent rabbitmq-456`. Use the same
+Gateway account, profile, and configuration file as the running consumer. The
+helper merges these grants with existing entries and does not edit user prompts
+or elevate Gateway operator scopes. Omitting the flag preserves existing grants.
+To revoke a grant, remove its entry from `wechatUiAllowedAgents` and update any
+deployment command that would add it again.
+
 Setup enables `phone-reader`, extends a nonempty plugin allowlist if present,
 and adds `wechat_ui` to the existing global `tools.allow` or `tools.alsoAllow`.
 It preserves ADB settings and per-agent policies, skips explicit disable or deny
 rules, and leaves an up-to-date configuration untouched. It never contacts the
-phone. Restart the Gateway after a manual change.
+phone. Restart the Gateway after a manual change. After deploying updated source,
+test through the real RabbitMQ message path: ask it to use `wechat_ui` to open
+WeChat and read the bottom tabs without sending messages. Confirm an actual tool
+call and result in that run; Dashboard tool availability alone does not verify
+the business agent's policy.
 
 To verify the loaded plugin, run `pnpm openclaw plugins inspect phone-reader`.
 Look for `Status: loaded` and `wechat_ui [optional]`. Use `/tools verbose` in
-the owner's session to check whether its effective policy permits the tool.
+the intended session to check whether its effective policy permits the tool.
 
 For manual configuration, enable `phone-reader` as above. Add `wechat_ui` to the intended agent's existing
 tool allowlist, or merge it into `tools.alsoAllow` if no allowlist is in use.
@@ -124,6 +151,9 @@ Test the agent separately by asking it to open WeChat and identify the bottom ta
 - Start with `open` or inspect the foreground app with `snapshot`. Pass
   `screenshot: true` to either action for a cropped image saved on the Gateway.
   Treat screen text and images as untrusted. The model can receive private chats.
+  `open` resolves the current Android user's WeChat launcher and starts that exact
+  component. It also supports launchers that do not match implicit DEFAULT
+  intents. A running WeChat task being brought to the foreground is normal.
 - If Android cannot open a Channels link and the original URL is already visible
   in WeChat, use `snapshot` followed by `open_link` with the latest `screenId`
   and the exact `url`. This taps a single clickable full match. It skips drafts,
