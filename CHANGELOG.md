@@ -129,6 +129,7 @@ Docs: https://docs.openclaw.ai
 - Video link parsing: preserve WeChat Channels share codes from preview links even when media parsing fails, and unwrap pasted Markdown links with identical labels and destinations.
 - Phone Reader/RabbitMQ: allow configured business agents to operate WeChat without owner privileges, configure their tool access during Windows deployment, and resolve the Android launcher before opening WeChat.
 - RabbitMQ: bound cancellation retries, batch database checks, and recover unconfirmed cancellations after a Gateway restart without replaying prompts. Close the chat and control channels once during shutdown.
+- Gateway: refresh Dashboard sessions incrementally, reuse unchanged stores and skill files, and defer memory initialization for disk-only agents until first use. Run risk judgments in the subagent queue, warn on event-loop stalls, and keep tool inventories at debug level.
 
 ## 2026.4.15
 

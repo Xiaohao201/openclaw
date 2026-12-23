@@ -41,6 +41,19 @@ describe("resolveEmbeddedRunSkillEntries", () => {
     expect(loadWorkspaceSkillEntriesSpy).toHaveBeenCalledWith("/tmp/workspace", { config });
   });
 
+  it("keeps a run's own materialized skills even if another account primes the process cache", () => {
+    const materialized = [{ skill: { name: "one-account" } }] as skillsModule.SkillEntry[];
+    resolveEmbeddedRunSkillEntries({
+      workspaceDir: "/tmp/one",
+      config: {},
+      materializedSkills: materialized,
+    });
+    expect(loadWorkspaceSkillEntriesSpy).toHaveBeenCalledWith(
+      "/tmp/one",
+      expect.objectContaining({ dbEntries: materialized }),
+    );
+  });
+
   it("threads agentId through live skill loading", () => {
     resolveEmbeddedRunSkillEntries({
       workspaceDir: "/tmp/workspace",

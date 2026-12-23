@@ -57,6 +57,17 @@ function fixture(id: number, scope: string, slug = "new-report") {
 }
 
 let rows: ReturnType<typeof fixture>[];
+it("checks current grants on every turn without rewriting identical catalog files", async () => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "catalog-refresh-"));
+  directories.push(workspace);
+  const first = await materializeSkillsForUser(workspace, "42");
+  expect(first).toHaveLength(1);
+  const write = vi.spyOn(safeFiles, "writeFileWithinRoot");
+  expect(await materializeSkillsForUser(workspace, "42")).toEqual(first);
+  expect(write).not.toHaveBeenCalled();
+  rows = [];
+  expect(await materializeSkillsForUser(workspace, "42")).toEqual([]);
+});
 beforeEach(() => {
   vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
   rows = [fixture(7, "public")];

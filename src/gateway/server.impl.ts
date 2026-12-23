@@ -39,6 +39,7 @@ import {
 import { runSetupWizard } from "../wizard/setup.js";
 import { createAuthRateLimiter, type AuthRateLimiter } from "./auth-rate-limit.js";
 import { resolveGatewayAuth } from "./auth.js";
+import { startEventLoopMonitor } from "./event-loop-monitor.js";
 import { closeMcpLoopbackServer } from "./mcp-http.js";
 import { createGatewayAuxHandlers } from "./server-aux-handlers.js";
 import { createChannelManager } from "./server-channels.js";
@@ -499,9 +500,15 @@ export async function startGatewayServer(
   });
   deps.cron = runtimeState.cronState.cron;
 
+  const stopEventLoopMonitor = minimalTestGateway ? undefined : startEventLoopMonitor(log);
   const runClosePrelude = async () =>
     await runGatewayClosePrelude({
-      ...(diagnosticsEnabled ? { stopDiagnostics: stopDiagnosticHeartbeat } : {}),
+      stopDiagnostics: () => {
+        stopEventLoopMonitor?.();
+        if (diagnosticsEnabled) {
+          stopDiagnosticHeartbeat();
+        }
+      },
       clearSkillsRefreshTimer: () => {
         if (!runtimeState?.skillsRefreshTimer) {
           return;

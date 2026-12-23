@@ -7,6 +7,7 @@ export function resolveEmbeddedRunSkillEntries(params: {
   config?: OpenClawConfig;
   agentId?: string;
   skillsSnapshot?: SkillSnapshot;
+  materializedSkills?: SkillEntry[];
 }): {
   shouldLoadSkillEntries: boolean;
   skillEntries: SkillEntry[];
@@ -16,7 +17,11 @@ export function resolveEmbeddedRunSkillEntries(params: {
   return {
     shouldLoadSkillEntries,
     skillEntries: shouldLoadSkillEntries
-      ? loadWorkspaceSkillEntries(params.workspaceDir, { config, agentId: params.agentId })
+      ? loadWorkspaceSkillEntries(params.workspaceDir, {
+          config,
+          agentId: params.agentId,
+          dbEntries: params.materializedSkills,
+        })
       : [],
   };
 }

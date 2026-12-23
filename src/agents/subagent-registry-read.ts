@@ -103,6 +103,43 @@ export function getSessionDisplaySubagentRunByChildSessionKey(
   return getSubagentRunByChildSessionKey(key);
 }
 
+/** Match session display precedence while reading the persisted registry just once per list. */
+export function snapshotSessionDisplayRuns() {
+  const merged = getSubagentRunsSnapshotForRead(subagentRuns);
+  const byChild = new Map<string, SubagentRunRecord>();
+  const children = new Map<string, Set<string>>();
+  for (const run of merged.values()) {
+    const key = run.childSessionKey;
+    const controller = run.controllerSessionKey?.trim() || run.requesterSessionKey;
+    const keys = children.get(controller) ?? new Set<string>();
+    keys.add(key);
+    children.set(controller, keys);
+    const previous = byChild.get(key);
+    const active = typeof run.endedAt !== "number";
+    const wasActive = typeof previous?.endedAt !== "number";
+    if (!previous || (active !== wasActive ? active : run.createdAt > previous.createdAt)) {
+      byChild.set(key, run);
+    }
+  }
+
+  // Local state supersedes disk, including a newer terminal run. On ties prefer active.
+  const local = new Map<string, SubagentRunRecord>();
+  for (const run of subagentRuns.values()) {
+    const previous = local.get(run.childSessionKey);
+    if (
+      !previous ||
+      run.createdAt > previous.createdAt ||
+      (run.createdAt === previous.createdAt &&
+        typeof previous.endedAt === "number" &&
+        typeof run.endedAt !== "number")
+    ) {
+      local.set(run.childSessionKey, run);
+      byChild.set(run.childSessionKey, run);
+    }
+  }
+  return { byChild, children };
+}
+
 export function getLatestSubagentRunByChildSessionKey(
   childSessionKey: string,
 ): SubagentRunRecord | null {

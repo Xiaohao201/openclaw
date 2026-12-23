@@ -629,6 +629,7 @@ function loadSkillEntries(
     managedSkillsDir?: string;
     bundledSkillsDir?: string;
     entries?: SkillEntry[];
+    dbEntries?: SkillEntry[];
     userId?: string;
   },
 ): SkillEntry[] {
@@ -637,7 +638,7 @@ function loadSkillEntries(
     return opts.entries;
   }
 
-  const dbEntries = loadSkillEntriesFromDb(opts?.userId);
+  const dbEntries = opts?.dbEntries ?? loadSkillEntriesFromDb(opts?.userId);
 
   // Fall back to filesystem only when no userId AND no DB entries (tests/dev)
   if (dbEntries.length === 0 && !opts?.userId) {
@@ -868,6 +869,7 @@ export function resolveSkillsPromptForRun(params: {
 export function loadWorkspaceSkillEntries(
   workspaceDir: string,
   opts?: {
+    dbEntries?: SkillEntry[];
     config?: OpenClawConfig;
     managedSkillsDir?: string;
     bundledSkillsDir?: string;

@@ -1,6 +1,7 @@
 import { normalizeToolName } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { redactSensitiveText } from "../logging/redact.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { applyTestPluginDefaults, normalizePluginsConfig } from "./config-state.js";
 import { resolveRuntimePluginRegistry, type PluginLoadOptions } from "./loader.js";
 import {
@@ -69,6 +70,8 @@ function resolvePluginToolRegistry(params: {
   return resolveRuntimePluginRegistry(params.loadOptions);
 }
 
+const toolLog = createSubsystemLogger("plugins");
+
 export function resolvePluginTools(params: {
   context: OpenClawPluginToolContext;
   existingToolNames?: Set<string>;
@@ -87,12 +90,14 @@ export function resolvePluginTools(params: {
     workspaceDir: params.context.workspaceDir,
   });
   const normalized = normalizePluginsConfig(context.config.plugins);
-  const report = (event: Record<string, unknown>) =>
-    context.logger.info(
-      `tool-availability ${JSON.stringify({ sessionKey: params.context.sessionKey, ...event })}`,
-    );
+  const report = toolLog.isEnabled("debug")
+    ? (event: Record<string, unknown>) =>
+        toolLog.debug(
+          `tool-availability ${JSON.stringify({ sessionKey: params.context.sessionKey, ...event })}`,
+        )
+    : undefined;
   if (!normalized.enabled) {
-    report({ stage: "plugins-disabled", available: [] });
+    report?.({ stage: "plugins-disabled", available: [] });
     return [];
   }
 
@@ -105,10 +110,10 @@ export function resolvePluginTools(params: {
     allowGatewaySubagentBinding: params.allowGatewaySubagentBinding,
   });
   if (!registry) {
-    report({ stage: "plugin-registry-unavailable", available: [] });
+    report?.({ stage: "plugin-registry-unavailable", available: [] });
     return [];
   }
-  report({
+  report?.({
     stage: "plugin-registry",
     plugins: (registry.plugins ?? [])
       .map((plugin) => ({
@@ -153,7 +158,7 @@ export function resolvePluginTools(params: {
       continue;
     }
     if (!resolved) {
-      report({
+      report?.({
         stage: "plugin-factory-empty",
         pluginId: entry.pluginId,
         declared: entry.names.toSorted(),
@@ -175,7 +180,7 @@ export function resolvePluginTools(params: {
           }),
         )
       : listRaw;
-    if (list.length !== listRaw.length) {
+    if (report && list.length !== listRaw.length) {
       const retained = new Set(list.map((tool) => tool.name));
       report({
         stage: "optional-plugin-tool-policy",
@@ -214,7 +219,7 @@ export function resolvePluginTools(params: {
     }
   }
 
-  report({
+  report?.({
     stage: "plugin-tools-resolved",
     available: tools
       .map((tool) => ({ name: tool.name, pluginId: pluginToolMeta.get(tool)?.pluginId }))

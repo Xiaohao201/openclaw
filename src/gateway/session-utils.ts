@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { setImmediate as yieldToGateway } from "node:timers/promises";
 import {
   resolveAgentEffectiveModelPrimary,
   resolveAgentModelFallbacksOverride,
@@ -18,10 +19,9 @@ import {
   resolvePersistedSelectedModelRef,
 } from "../agents/model-selection.js";
 import {
-  getSessionDisplaySubagentRunByChildSessionKey,
   getSubagentSessionRuntimeMs,
   getSubagentSessionStartedAt,
-  listSubagentRunsForController,
+  snapshotSessionDisplayRuns,
   resolveSubagentSessionStatus,
 } from "../agents/subagent-registry-read.js";
 import { loadConfig } from "../config/config.js";
@@ -30,6 +30,7 @@ import { resolveStateDir } from "../config/paths.js";
 import {
   buildGroupDisplayName,
   loadSessionStore,
+  resolveAllAgentSessionStoreTargets,
   resolveAllAgentSessionStoreTargetsSync,
   resolveAgentMainSessionKey,
   resolveFreshSessionTotalTokens,
@@ -61,6 +62,7 @@ import {
 } from "../shared/string-coerce.js";
 import { normalizeSessionDeliveryFields } from "../utils/delivery-context.shared.js";
 import { estimateUsageCost, resolveModelCostConfig } from "../utils/usage-format.js";
+import { loadSessionListStore } from "./session-list-store.js";
 import {
   canonicalizeSessionKeyForAgent,
   canonicalizeSpawnedByForAgent,
@@ -285,47 +287,37 @@ function resolveEstimatedSessionCostUsd(params: {
   return resolveNonNegativeNumber(estimated);
 }
 
-function resolveChildSessionKeys(
-  controllerSessionKey: string,
-  store: Record<string, SessionEntry>,
-): string[] | undefined {
-  const childSessionKeys = new Set<string>();
-  for (const entry of listSubagentRunsForController(controllerSessionKey)) {
-    const childSessionKey = normalizeOptionalString(entry.childSessionKey);
-    if (!childSessionKey) {
-      continue;
-    }
-    const latest = getSessionDisplaySubagentRunByChildSessionKey(childSessionKey);
-    const latestControllerSessionKey =
-      normalizeOptionalString(latest?.controllerSessionKey) ||
-      normalizeOptionalString(latest?.requesterSessionKey);
-    if (latestControllerSessionKey !== controllerSessionKey) {
-      continue;
-    }
-    childSessionKeys.add(childSessionKey);
-  }
-  for (const [key, entry] of Object.entries(store)) {
-    if (!entry || key === controllerSessionKey) {
-      continue;
-    }
-    const spawnedBy = normalizeOptionalString(entry.spawnedBy);
-    const parentSessionKey = normalizeOptionalString(entry.parentSessionKey);
-    if (spawnedBy !== controllerSessionKey && parentSessionKey !== controllerSessionKey) {
-      continue;
-    }
-    const latest = getSessionDisplaySubagentRunByChildSessionKey(key);
-    if (latest) {
-      const latestControllerSessionKey =
-        normalizeOptionalString(latest.controllerSessionKey) ||
-        normalizeOptionalString(latest.requesterSessionKey);
-      if (latestControllerSessionKey !== controllerSessionKey) {
-        continue;
+function indexSessionRelations(store: Record<string, SessionEntry>) {
+  const { byChild, children } = snapshotSessionDisplayRuns();
+  // A child may have moved controllers since the persisted session was last saved.
+  const owner = (key: string) => {
+    const run = byChild.get(key);
+    return (
+      normalizeOptionalString(run?.controllerSessionKey) ||
+      normalizeOptionalString(run?.requesterSessionKey)
+    );
+  };
+  for (const [controller, keys] of children) {
+    for (const key of keys) {
+      if (owner(key) !== controller) {
+        keys.delete(key);
       }
     }
-    childSessionKeys.add(key);
   }
-  const childSessions = Array.from(childSessionKeys);
-  return childSessions.length > 0 ? childSessions : undefined;
+  for (const [key, entry] of Object.entries(store)) {
+    for (const parent of [
+      normalizeOptionalString(entry?.spawnedBy),
+      normalizeOptionalString(entry?.parentSessionKey),
+    ]) {
+      if (!parent || key === parent || (byChild.has(key) && owner(key) !== parent)) {
+        continue;
+      }
+      const keys = children.get(parent) ?? new Set<string>();
+      keys.add(key);
+      children.set(parent, keys);
+    }
+  }
+  return { byChild, children };
 }
 
 function resolveTranscriptUsageFallback(params: {
@@ -893,6 +885,35 @@ function mergeSessionEntryIntoCombined(params: {
   }
 }
 
+/** Use asynchronous discovery and bounded disk reads for the Dashboard. Merge in
+ * target order so aliases with equal timestamps resolve exactly as on the sync path. */
+export async function loadSessionStoreForList(cfg: OpenClawConfig) {
+  const configured = cfg.session?.store;
+  const single =
+    configured && !isStorePathTemplate(configured) ? resolveStorePath(configured) : undefined;
+  const targets = single
+    ? [{ agentId: normalizeAgentId(resolveDefaultAgentId(cfg)), storePath: single }]
+    : await resolveAllAgentSessionStoreTargets(cfg);
+  const store: Record<string, SessionEntry> = {};
+  const batchSize = 8;
+  for (let start = 0; start < targets.length; start += batchSize) {
+    const batch = targets.slice(start, start + batchSize);
+    const stores = await Promise.all(batch.map(({ storePath }) => loadSessionListStore(storePath)));
+    for (const [index, { agentId }] of batch.entries()) {
+      for (const [key, entry] of Object.entries(stores[index])) {
+        mergeSessionEntryIntoCombined({
+          cfg,
+          combined: store,
+          entry,
+          agentId,
+          canonicalKey: canonicalizeSessionKeyForAgent(agentId, key),
+        });
+      }
+    }
+  }
+  return { storePath: single ?? (configured?.trim() || "(multiple)"), store };
+}
+
 export function loadCombinedSessionStoreForGateway(cfg: OpenClawConfig): {
   storePath: string;
   store: Record<string, SessionEntry>;
@@ -1130,6 +1151,7 @@ function resolveSessionDisplayName(key: string, entry?: SessionEntry): string | 
 }
 
 export function buildGatewaySessionRow(params: {
+  relations?: ReturnType<typeof indexSessionRelations>;
   cfg: OpenClawConfig;
   storePath: string;
   store: Record<string, SessionEntry>;
@@ -1152,7 +1174,8 @@ export function buildGatewaySessionRow(params: {
   const deliveryFields = normalizeSessionDeliveryFields(entry);
   const parsedAgent = parseAgentSessionKey(key);
   const sessionAgentId = normalizeAgentId(parsedAgent?.agentId ?? resolveDefaultAgentId(cfg));
-  const subagentRun = getSessionDisplaySubagentRunByChildSessionKey(key);
+  const relations = params.relations ?? indexSessionRelations(store);
+  const subagentRun = relations.byChild.get(key.trim());
   const subagentOwner =
     normalizeOptionalString(subagentRun?.controllerSessionKey) ||
     normalizeOptionalString(subagentRun?.requesterSessionKey);
@@ -1216,7 +1239,8 @@ export function buildGatewaySessionRow(params: {
     typeof totalTokens === "number" && Number.isFinite(totalTokens) && totalTokens > 0
       ? true
       : transcriptUsage?.totalTokensFresh === true;
-  const childSessions = resolveChildSessionKeys(key, store);
+  const children = relations.children.get(key);
+  const childSessions = children?.size ? Array.from(children) : undefined;
   const latestCompactionCheckpoint = resolveLatestCompactionCheckpoint(entry);
   const estimatedCostUsd =
     resolveEstimatedSessionCostUsd({
@@ -1330,12 +1354,14 @@ export function loadGatewaySessionRow(
   });
 }
 
-export function listSessionsFromStore(params: {
+type SessionListInput = {
   cfg: OpenClawConfig;
   storePath: string;
   store: Record<string, SessionEntry>;
   opts: import("./protocol/index.js").SessionsListParams;
-}): SessionsListResult {
+};
+
+function prepareSessionList(params: SessionListInput) {
   const { cfg, storePath, store, opts } = params;
   const now = Date.now();
 
@@ -1352,6 +1378,7 @@ export function listSessionsFromStore(params: {
       ? Math.max(1, Math.floor(opts.activeMinutes))
       : undefined;
 
+  const relations = indexSessionRelations(store);
   let candidates = Object.entries(store)
     .filter(([key]) => {
       if (isCronRunSessionKey(key)) {
@@ -1382,7 +1409,7 @@ export function listSessionsFromStore(params: {
       if (key === "unknown" || key === "global") {
         return false;
       }
-      const latest = getSessionDisplaySubagentRunByChildSessionKey(key);
+      const latest = relations.byChild.get(key.trim());
       if (latest) {
         const latestControllerSessionKey =
           normalizeOptionalString(latest.controllerSessionKey) ||
@@ -1427,8 +1454,9 @@ export function listSessionsFromStore(params: {
 
   // Usage fallback and previews may read transcripts. Only hydrate returned rows,
   // keeping the full store available for child links outside the selected page/agent.
-  const sessions = candidates.map(([key, entry]) =>
-    buildGatewaySessionRow({
+  function hydrate([key, entry]: [string, SessionEntry]) {
+    return buildGatewaySessionRow({
+      relations,
       cfg,
       storePath,
       store,
@@ -1437,14 +1465,41 @@ export function listSessionsFromStore(params: {
       now,
       includeDerivedTitles,
       includeLastMessage,
-    }),
-  );
+    });
+  }
 
   return {
     ts: now,
     path: storePath,
-    count: sessions.length,
+    count: candidates.length,
     defaults: getSessionDefaults(cfg),
-    sessions,
+    candidates,
+    hydrate,
   };
+}
+
+export function listSessionsFromStore(params: SessionListInput): SessionsListResult {
+  const { candidates, hydrate, ...result } = prepareSessionList(params);
+  return { ...result, sessions: candidates.map(hydrate) };
+}
+
+export async function listSessionsFromStoreAsync(
+  params: SessionListInput,
+): Promise<SessionsListResult> {
+  const { candidates, hydrate, ...result } = prepareSessionList(params);
+  const sessions: GatewaySessionRow[] = [];
+  // Cold transcript reads are synchronous. Give pending chat I/O and cancellation
+  // timers a turn between batches, including when individual rows are expensive.
+  let started = performance.now();
+  for (const candidate of candidates) {
+    sessions.push(hydrate(candidate));
+    if (
+      sessions.length < candidates.length &&
+      (sessions.length % 16 === 0 || performance.now() - started >= 8)
+    ) {
+      await yieldToGateway();
+      started = performance.now();
+    }
+  }
+  return { ...result, sessions };
 }

@@ -689,6 +689,27 @@ describe("readLatestSessionUsageFromTranscript", () => {
     storePath = nextStorePath;
   });
 
+  test("reuses only unchanged transcript usage and protects cached values from callers", () => {
+    const id = "cached-usage";
+    const message = (input: number) => ({ message: { role: "assistant", usage: { input } } });
+    writeTranscript(tmpDir, id, [message(20)]);
+    const read = vi.spyOn(fs, "readFileSync");
+    try {
+      const usage = () => readLatestSessionUsageFromTranscript(id, storePath);
+      const first = usage();
+      expect(first?.inputTokens).toBe(20);
+      if (first) {
+        first.inputTokens = 0;
+      }
+      expect(usage()?.inputTokens).toBe(20);
+      expect(read.mock.calls.filter(([fd]) => typeof fd === "number")).toHaveLength(1);
+      writeTranscript(tmpDir, id, [message(20), message(99)]);
+      expect(usage()?.inputTokens).toBe(119);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   test("returns the latest assistant usage snapshot and skips delivery mirrors", () => {
     const sessionId = "usage-session";
     writeTranscript(tmpDir, sessionId, [

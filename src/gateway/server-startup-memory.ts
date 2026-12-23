@@ -5,12 +5,9 @@ import {
   getActiveMemorySearchManager,
   resolveActiveMemoryBackendConfig,
 } from "../plugins/memory-runtime.js";
-import { listExistingAgentIdsFromDisk } from "./agent-list.js";
 
 /**
- * Upper bound on how many agents get a startup prewarm. Per-user agents can
- * accumulate on disk; warming each one creates a cached index manager, so a
- * runaway agents dir should not turn startup into an unbounded background job.
+ * Bound startup work even when many agents are explicitly configured.
  */
 const MAX_PREWARM_AGENTS = 100;
 
@@ -45,22 +42,11 @@ function withSoftTimeout<T>(promise: Promise<T>, ms: number, label: string): Pro
 }
 
 /**
- * Union of configured agents and agents that already exist on disk (e.g.
- * dynamically created per-user agents such as `rabbitmq-<uid>`), preserving
- * configured order first. Dynamic agents never appear in `cfg.agents.list`,
- * but returning users hit them on every gateway restart — exactly the cold
- * start the prewarm exists to absorb.
+ * Disk-only agents initialize on first use. Scanning historical workspaces
+ * on each restart competes with live traffic for index and embedding work.
  */
 function listPrewarmAgentIds(cfg: OpenClawConfig): { agentIds: string[]; truncated: number } {
-  const seen = new Set<string>();
-  const agentIds: string[] = [];
-  for (const agentId of [...listAgentIds(cfg), ...listExistingAgentIdsFromDisk()]) {
-    if (!agentId || seen.has(agentId)) {
-      continue;
-    }
-    seen.add(agentId);
-    agentIds.push(agentId);
-  }
+  const agentIds = listAgentIds(cfg);
   if (agentIds.length <= MAX_PREWARM_AGENTS) {
     return { agentIds, truncated: 0 };
   }
@@ -128,7 +114,7 @@ async function prewarmAgentMemory(params: {
 }
 
 /**
- * Initialize memory backends for all known agents at gateway startup so the
+ * Initialize memory backends for configured agents at gateway startup so the
  * first `memory_search` of a session does not pay the cold start (sqlite
  * open + embedding provider load + initial index sync — observed at ~11s).
  *

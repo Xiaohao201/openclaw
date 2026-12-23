@@ -21,4 +21,5 @@ it("preserves the legacy synchronous cache with unified mode disabled", () => {
   vi.stubEnv("SKILLS_UNIFIED_ENABLED", "false");
   setSkillsDbCache(cached, 42);
   expect(loadSkillEntriesFromDb("42")).toBe(cached);
+  expect(loadSkillEntriesFromDb("99")).toEqual([]);
 });

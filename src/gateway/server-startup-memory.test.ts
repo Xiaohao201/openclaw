@@ -157,7 +157,7 @@ describe("startGatewayMemoryBackend", () => {
     expect(log.warn).not.toHaveBeenCalled();
   });
 
-  it("prewarms dynamically created on-disk agents missing from config", async () => {
+  it("leaves disk-only agents cold without scanning historical workspaces", async () => {
     const cfg = createBuiltinConfig({
       defaults: { memorySearch: { enabled: true } },
       list: [{ id: "main", default: true }],
@@ -169,12 +169,8 @@ describe("startGatewayMemoryBackend", () => {
 
     await startGatewayMemoryBackend({ cfg, log });
 
-    expect(getMemorySearchManagerMock).toHaveBeenCalledTimes(2);
-    expect(getMemorySearchManagerMock).toHaveBeenNthCalledWith(1, { cfg, agentId: "main" });
-    expect(getMemorySearchManagerMock).toHaveBeenNthCalledWith(2, {
-      cfg,
-      agentId: "rabbitmq-1749",
-    });
+    expect(listExistingAgentIdsFromDiskMock).not.toHaveBeenCalled();
+    expect(getMemorySearchManagerMock).toHaveBeenCalledExactlyOnceWith({ cfg, agentId: "main" });
   });
 
   it("warns and continues when builtin prewarm fails for one agent", async () => {
@@ -236,11 +232,10 @@ describe("startGatewayMemoryBackend", () => {
   });
 
   it("caps the number of prewarmed agents", async () => {
-    const diskAgents = Array.from({ length: 120 }, (_, i) => `rabbitmq-${i}`);
-    listExistingAgentIdsFromDiskMock.mockReturnValue(diskAgents);
+    const configured = Array.from({ length: 120 }, (_, i) => ({ id: `worker-${i}` }));
     const cfg = createBuiltinConfig({
       defaults: { memorySearch: { enabled: true } },
-      list: [{ id: "main", default: true }],
+      list: [{ id: "main", default: true }, ...configured],
     });
     const log = createGatewayLogMock();
     getMemorySearchManagerMock.mockResolvedValue({ manager: createBuiltinManagerMock() });

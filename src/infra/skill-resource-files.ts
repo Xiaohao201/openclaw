@@ -14,6 +14,38 @@ import {
 
 const MANIFEST = ".openclaw-resource-files.json";
 
+/** Compare through the same pinned root used for writes. A plain path read could
+ * follow a link planted in a user-editable workspace. */
+export async function skillFileMatches(rootDir: string, relativePath: string, data: Buffer) {
+  try {
+    const current = await readFileWithinRoot({
+      rootDir,
+      relativePath,
+      maxBytes: data.byteLength,
+      rejectHardlinks: true,
+      nonBlockingRead: true,
+    });
+    return current.buffer.equals(data);
+  } catch (error) {
+    if (
+      ["not-found", "ENOENT", "too-large"].includes((error as NodeJS.ErrnoException).code ?? "")
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+export async function syncSkillFile(params: {
+  rootDir: string;
+  relativePath: string;
+  data: string;
+}) {
+  if (!(await skillFileMatches(params.rootDir, params.relativePath, Buffer.from(params.data)))) {
+    await writeFileWithinRoot(params);
+  }
+}
+
 export async function getManagedResourcePaths(baseDir: string): Promise<string[]> {
   let previous: string[] = [];
   try {
@@ -63,7 +95,7 @@ export async function syncSkillResourceFiles(
         }
       }
     }
-    await writeFileWithinRoot({
+    await syncSkillFile({
       rootDir: baseDir,
       relativePath: resource.path,
       data: resource.content,
@@ -75,7 +107,9 @@ export async function syncSkillResourceFiles(
         rejectHardlinks: true,
       });
       try {
-        await opened.handle.chmod(0o600);
+        if ((opened.stat.mode & 0o777) !== 0o600) {
+          await opened.handle.chmod(0o600);
+        }
       } finally {
         await opened.handle.close();
       }
@@ -99,7 +133,7 @@ export async function syncSkillResourceFiles(
       }
     }
   }
-  await writeFileWithinRoot({
+  await syncSkillFile({
     rootDir: baseDir,
     relativePath: MANIFEST,
     data: JSON.stringify([...current].toSorted()) + "\n",

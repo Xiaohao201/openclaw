@@ -397,7 +397,47 @@ const getInterruptedSpawnExitCode = (res) => {
   return null;
 };
 
+// The source runner preserves dist/control-ui across TypeScript builds. A pull
+// can therefore leave the Dashboard on the previous session refresh behavior.
+const shouldRefreshControlUi = (deps) => {
+  const [command, action] = deps.args;
+  if (
+    command !== "gateway" ||
+    !["install", "run"].includes(action) ||
+    deps.args.includes("--help") ||
+    deps.args.includes("-h")
+  ) {
+    return false;
+  }
+  const index = statMtime(path.join(deps.distRoot, "control-ui", "index.html"), deps.fs);
+  // Missing assets are handled by Gateway startup when the UI is enabled.
+  if (index == null) {
+    return false;
+  }
+  const latest = findLatestMtime(path.join(deps.cwd, "ui", "src"), isIgnoredSourcePath, deps);
+  return latest != null && latest > index;
+};
+
 const runOpenClaw = async (deps) => {
+  if (shouldRefreshControlUi(deps)) {
+    logRunner("Refreshing stale Control UI assets...", deps);
+    const ui = deps.spawn(deps.execPath, ["scripts/ui.js", "build"], {
+      cwd: deps.cwd,
+      env: deps.env,
+      stdio: deps.outputTee ? ["inherit", "pipe", "pipe"] : "inherit",
+    });
+    pipeSpawnedOutput(ui, deps);
+    const result = await waitForSpawnedProcess(ui, deps);
+    const interrupted = getInterruptedSpawnExitCode(result);
+    if (interrupted !== null) {
+      return interrupted;
+    }
+    if (result.exitCode !== 0) {
+      deps.stderr.write(
+        "[openclaw] Control UI refresh failed. Continuing Gateway startup with available assets.\n",
+      );
+    }
+  }
   const nodeProcess = deps.spawn(deps.execPath, ["openclaw.mjs", ...deps.args], {
     cwd: deps.cwd,
     env: deps.env,

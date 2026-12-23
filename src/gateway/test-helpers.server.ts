@@ -29,6 +29,7 @@ import {
 } from "../routing/session-key.js";
 import { normalizeLowercaseStringOrEmpty } from "../shared/string-coerce.js";
 import { normalizeOptionalString } from "../shared/string-coerce.js";
+import { getTaskRegistryStore } from "../tasks/task-registry.store.js";
 import { captureEnv } from "../test-utils/env.js";
 import { getDeterministicFreePortBlock } from "../test-utils/ports.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -365,6 +366,8 @@ async function cleanupGatewayTestHome(options: { restoreEnv: boolean }) {
     gatewayEnvSnapshot = undefined;
   }
   if (options.restoreEnv && tempHome) {
+    // Windows cannot remove runs.sqlite and its WAL while the suite still owns the handle.
+    getTaskRegistryStore().close?.();
     await fs.rm(tempHome, {
       recursive: true,
       force: true,

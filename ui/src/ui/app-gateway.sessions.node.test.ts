@@ -110,6 +110,61 @@ function createHost() {
 }
 
 describe("handleGatewayEvent sessions.changed", () => {
+  it("updates an existing row from a pushed snapshot and preserves cross-agent children", () => {
+    loadSessionsMock.mockReset();
+    const host = createHost();
+    const row = { key: "agent:main:test", kind: "direct", updatedAt: 10 };
+    const state = Object.assign(host, {
+      sessionsResult: {
+        sessions: [
+          { ...row, key: "newer", updatedAt: 12 },
+          { ...row, childSessions: ["other"] },
+        ],
+      },
+    });
+    for (const updatedAt of [15, 14]) {
+      handleGatewayEvent(host, {
+        type: "event",
+        event: "sessions.changed",
+        payload: { sessionKey: row.key, phase: "message", session: { ...row, updatedAt } },
+      });
+    }
+    expect(state.sessionsResult.sessions[0]).toMatchObject({
+      key: row.key,
+      updatedAt: 15,
+      childSessions: ["other"],
+    });
+    expect(loadSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it("combines bursts into a trailing refresh, including changes during a list request", async () => {
+    vi.useFakeTimers();
+    try {
+      loadSessionsMock.mockReset();
+      const host = Object.assign(createHost(), { sessionsLoading: true });
+      const change = () =>
+        handleGatewayEvent(host, {
+          type: "event",
+          event: "sessions.changed",
+          payload: { sessionKey: "new", phase: "start" },
+        });
+      for (let i = 0; i < 50; i++) {
+        change();
+      }
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(loadSessionsMock).not.toHaveBeenCalled();
+      host.sessionsLoading = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(loadSessionsMock).toHaveBeenCalledExactlyOnceWith(host);
+      change();
+      host.connected = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(loadSessionsMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("refreshes after a completed chat without overriding the selected time window", () => {
     loadSessionsMock.mockReset();
     handleChatEventMock.mockReturnValueOnce("final");
