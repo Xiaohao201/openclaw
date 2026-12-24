@@ -47,10 +47,10 @@ Merge this entry into the existing configuration, preserving other plugins:
 }
 ```
 
-If `plugins.allow` is configured, also add `phone-reader`. If tool policy uses an
-allowlist, add `phone_read` for link reading only. Explicit
-deny rules still apply. Enable this plugin only for agents allowed to read the
-phone's logged-in content.
+If `plugins.allow` is configured, also add `phone-reader`. The plugin registers both
+`phone_read` and `wechat_ui` as standard tools. To allow link reading only, explicitly
+deny `wechat_ui` in the tool policy. Anyone with access to `wechat_ui` can see and
+interact with the shared phone's logged-in WeChat account.
 
 Xiaohongshu note URLs under `/explore/ID`, `/discovery/item/ID`, and
 `/user/profile/USER/ID` use a plugin-owned deep-link adapter. The ID must contain
@@ -81,60 +81,44 @@ guarantee. Custom ports, embedded credentials, and non-HTTP(S) input are rejecte
 
 ## WeChat on Android
 
-The optional `wechat_ui` tool controls the visible WeChat app (`com.tencent.mm`)
-on the phone attached to the Gateway. It uses the same ADB settings and device lock
-as `phone_read`. It does not need the OpenClaw Android app or the WeChat bot channel.
-It requires an unsandboxed session. By default, only owner senders can use it.
-The host can additionally grant this tool to selected service agents through
-`plugins.entries.phone-reader.config.wechatUiAllowedAgents`. Each entry is an
-exact lowercase agent ID or a nonempty prefix ending in `*`, such as `service-*`.
-The grant covers all sessions running as a matching agent and gives access to the
-shared phone's logged-in WeChat app. It does not make the sender an owner or grant
-other owner-only tools. Tool allow/deny policies still apply; a sandboxed session
-cannot use the phone even when its agent is listed.
+The `wechat_ui` tool controls the visible WeChat app (`com.tencent.mm`) on the
+Android phone attached to the Gateway. It uses the same ADB settings, device
+lock, and registration rules as `phone_read`. Both tools require an unsandboxed
+session and follow standard tool policies. Each tool has its own name, so a
+restrictive allowlist must include each tool the agent needs.
 
-The Windows source deployment helper (`deploy-server.cmd`) runs setup with
-`--allow-agent "rabbitmq-*"` before restarting the Gateway. This permits the
-RabbitMQ consumer's per-user agents to use WeChat without requiring a Dashboard
-owner session. For other deployment methods, run setup once
-after building, using the same account and configuration as the Gateway:
+**Access change:** All users of an agent with `wechat_ui` can inspect the screen,
+tap controls, and type into the shared account. Owner status is no longer required.
+The old `wechatUiAllowedAgents` setting and `--allow-agent` flag are accepted for
+compatibility and no longer restrict access. Migrate any restrictions to per-agent
+tool policies before updating. An explicit `tools.deny` entry for `wechat_ui`
+blocks the tool even when the plugin is enabled.
+
+The Windows source deployment helper (`deploy-server.cmd`) runs setup before
+restarting the Gateway. For other deployment methods, run setup after building
+with the same account and configuration as the Gateway.
 
 ```sh
 pnpm exec tsx extensions/phone-reader/configure-wechat.ts
 ```
 
-To authorize RabbitMQ business prompts, use:
-
-```sh
-pnpm exec tsx extensions/phone-reader/configure-wechat.ts --allow-agent "rabbitmq-*"
-```
-
-To limit access to particular business accounts, pass their exact agent IDs instead,
-for example `--allow-agent rabbitmq-123 --allow-agent rabbitmq-456`. Use the same
-Gateway account, profile, and configuration file as the running consumer. The
-helper merges these grants with existing entries and does not edit user prompts
-or elevate Gateway operator scopes. Omitting the flag preserves existing grants.
-To revoke a grant, remove its entry from `wechatUiAllowedAgents` and update any
-deployment command that would add it again.
-
 Setup enables `phone-reader`, extends a nonempty plugin allowlist if present,
 and adds `wechat_ui` to the existing global `tools.allow` or `tools.alsoAllow`.
 It preserves ADB settings and per-agent policies, skips explicit disable or deny
 rules, and leaves an up-to-date configuration untouched. It never contacts the
-phone. Restart the Gateway after a manual change. After deploying updated source,
-test through the real RabbitMQ message path: ask it to use `wechat_ui` to open
-WeChat and read the bottom tabs without sending messages. Confirm an actual tool
-call and result in that run; Dashboard tool availability alone does not verify
-the business agent's policy.
+phone. Restart the Gateway after a manual change.
 
-To verify the loaded plugin, run `pnpm openclaw plugins inspect phone-reader`.
-Look for `Status: loaded` and `wechat_ui [optional]`. Use `/tools verbose` in
-the intended session to check whether its effective policy permits the tool.
+Run `pnpm openclaw plugins inspect phone-reader` and check for `Status: loaded`
+and both tools without an optional marker. Use `/tools verbose` in the intended
+session or confirm an actual tool call through RabbitMQ.
 
-For manual configuration, enable `phone-reader` as above. Add `wechat_ui` to the intended agent's existing
-tool allowlist, or merge it into `tools.alsoAllow` if no allowlist is in use.
-Allowing the whole plugin or `group:plugins` can also enable this tool for owners.
-Keep `phone_read` as the only allowed phone tool for read-only use.
+For a Channels long link, call `wechat_ui` with `action: "channels_short_link"`
+and the original mobile `openFinderView` URL. This action uses a calibrated Android 9
+and WeChat 8.0.81 screen layout and can work even when the accessibility window
+has zero size. It overwrites the clipboard. By default it looks for the exact URL
+as the last outgoing message in File Transfer. Only set `sendToFileHelper: true`
+with explicit permission to send that URL. A returned `share_url` does not verify
+the video identity.
 
 After updating a source checkout, rebuild the Gateway and restart it. To check
 the ADB connection, run this on the **Gateway host** with the phone unlocked:

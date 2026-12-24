@@ -8,24 +8,28 @@ async function configureWeChat() {
     strict: true,
     allowPositionals: false,
   });
-  const options = { allowAgents: values["allow-agent"] };
+  if (values["allow-agent"]?.length) {
+    console.warn(
+      "[phone-reader] --allow-agent is deprecated and has no effect. Use standard tool policies for wechat_ui.",
+    );
+  }
   const { snapshot } = await readConfigFileSnapshotForWrite();
   if (!snapshot.exists || !snapshot.valid) {
     throw new Error(
       "Missing or invalid Gateway config. Check OPENCLAW_CONFIG_PATH and run openclaw config validate.",
     );
   }
-  const plan = planWeChatSetup(snapshot.sourceConfig, options);
+  const plan = planWeChatSetup(snapshot.sourceConfig);
   if (plan.status === "blocked") {
     console.warn("[phone-reader] Skipped WeChat setup due to an explicit disable or deny policy.");
     return;
   }
   if (plan.status === "updated") {
     // The SDK checks for concurrent edits and preserves references in the source config.
-    await updateConfig((current) => planWeChatSetup(current, options).config);
+    await updateConfig((current) => planWeChatSetup(current).config);
   }
   console.log(
-    `[phone-reader] Gateway configuration ${plan.status} (wechat_ui: owners and explicitly allowed agents).`,
+    `[phone-reader] Gateway configuration ${plan.status} (wechat_ui uses standard tool policies).`,
   );
 }
 

@@ -20,7 +20,7 @@ call pnpm ui:build
 if errorlevel 1 goto :failed
 
 echo [openclaw-deploy] Configuring Phone Reader and WeChat.
-call pnpm exec tsx extensions/phone-reader/configure-wechat.ts --allow-agent "rabbitmq-*"
+call pnpm exec tsx extensions/phone-reader/configure-wechat.ts
 if errorlevel 1 goto :failed
 
 echo [openclaw-deploy] Restarting the Gateway.
