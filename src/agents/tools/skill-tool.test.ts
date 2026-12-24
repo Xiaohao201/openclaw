@@ -79,6 +79,56 @@ afterEach(() => {
 });
 
 describe("skill_save", () => {
+  it("labels visible public skills as read-only even for their storage owner", async () => {
+    vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
+    vi.stubEnv("SKILL_ADMIN_ACCOUNT_IDS", "1749");
+    const skill = row({
+      scope: "public",
+      current_version: 2,
+      snapshot: {
+        schema: 1,
+        slug: "flow",
+        name: "Flow",
+        description: "d",
+        content: "c",
+        references: "",
+        resources: [],
+        scripts: [],
+        requiredCapabilities: [],
+      },
+    });
+    getSkillByName.mockResolvedValue(skill);
+    listSkills.mockResolvedValue({ skills: [skill], total: 1 });
+    const opts = { agentSessionKey: SESSION_KEY };
+    const access = { scope: "public", canEditInChat: false };
+    expect(parse(await createSkillGetTool(opts).execute("get", { name: "flow" }))).toMatchObject(
+      access,
+    );
+    expect(parse(await createSkillListTool(opts).execute("list", {})).skills).toMatchObject([
+      access,
+    ]);
+  });
+
+  it("refuses legacy public edits and promotions from the storage owner's chat", async () => {
+    vi.stubEnv("SKILLS_UNIFIED_ENABLED", "false");
+    const tool = createSkillSaveTool({ agentId: "rabbitmq-126" });
+    getSkillByName.mockResolvedValueOnce(row({ user_id: 126, category: "builtin" }));
+    await expect(tool.execute("edit", { name: "flow", resources: [] })).rejects.toThrow(
+      /read-only/,
+    );
+    getSkillByName.mockResolvedValueOnce(null);
+    await expect(
+      tool.execute("new", {
+        name: "flow",
+        category: "PUBLIC",
+        description: "d",
+        content: "c",
+      }),
+    ).rejects.toThrow(/read-only/);
+    expect(updateSkill).not.toHaveBeenCalled();
+    expect(createSkill).not.toHaveBeenCalled();
+  });
+
   it("saves with the existing database and trusted owner without HTTP configuration", async () => {
     vi.stubEnv("SKILLS_UNIFIED_ENABLED", "true");
     vi.stubEnv("SKILL_CATALOG_WRITES_ENABLED", undefined);
@@ -152,6 +202,7 @@ describe("skill_save", () => {
       id: 7,
       version: 2,
       scope: "personal",
+      canEditInChat: true,
       resources: [{ path: "templates/report.html" }],
       scripts: [{ path: "scripts/check.py", language: "python", bytes: 14 }],
     });

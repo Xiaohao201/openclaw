@@ -3,8 +3,10 @@ import path from "node:path";
 import type { AgentToolResult } from "@mariozechner/pi-agent-core";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
+  canEditSkillInChat,
   getSkillByName,
   invalidateSkillsMaterializeCache,
+  PUBLIC_SKILL_READ_ONLY,
   resolveSkillUserId,
   updateSkill,
 } from "../infra/skills-mysql.js";
@@ -33,6 +35,7 @@ export type SkillWriteSyncOptions = {
 };
 
 type SyncOutcome =
+  | { kind: "read-only" }
   | { kind: "updated"; id: number; name: string }
   | { kind: "not-in-catalog"; name: string }
   | { kind: "failed"; name: string };
@@ -74,13 +77,16 @@ async function syncSkillBodyToCatalog(params: {
     if (!existing) {
       return { kind: "not-in-catalog", name };
     }
+    if (!canEditSkillInChat(existing, userId)) {
+      return { kind: "read-only" };
+    }
     // The SKILL.md body may carry its own frontmatter description; when it does,
     // keep the catalog column in step with it so listings do not drift.
     const frontmatterDescription = getFrontmatterString(
       parseFrontmatter(content),
       "description",
     )?.trim();
-    await updateSkill(
+    const updated = await updateSkill(
       existing.id,
       {
         content,
@@ -90,6 +96,9 @@ async function syncSkillBodyToCatalog(params: {
       },
       userId,
     );
+    if (!updated) {
+      return { kind: "not-in-catalog", name };
+    }
     invalidateSkillsMaterializeCache();
     bumpSkillsSnapshotVersion({
       workspaceDir: params.workspaceDir,
@@ -105,6 +114,9 @@ async function syncSkillBodyToCatalog(params: {
 }
 
 function describeOutcome(outcome: SyncOutcome): string {
+  if (outcome.kind === "read-only") {
+    return `NOT saved. ${PUBLIC_SKILL_READ_ONLY}`;
+  }
   if (outcome.kind === "updated") {
     return `Synced to the user's skill library: "${outcome.name}" (id ${outcome.id}) now stores this body.`;
   }
@@ -134,8 +146,8 @@ function appendToolResultNote(
  * written back to the user's skill row, and the tool result says which of the
  * two happened so the model never reports a save that did not land.
  *
- * It never blocks the write and never throws: a DB problem degrades to a warning
- * appended to the tool result.
+ * Managed catalog projections are read-only. For ordinary workspace files,
+ * a DB problem degrades to a warning appended to the tool result.
  */
 export function wrapToolWithSkillWriteSync(
   tool: AnyAgentTool,
@@ -146,7 +158,7 @@ export function wrapToolWithSkillWriteSync(
   // Only per-user (DB-backed) sessions have a skill library to sync with; for
   // every other deployment the workspace skills dir is the source of truth and
   // must be left exactly as-is.
-  if (!Number.isInteger(userId) || userId <= 0) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
     return tool;
   }
   const readFile = options.readFile ?? ((absolutePath) => fs.readFile(absolutePath, "utf-8"));
@@ -154,23 +166,26 @@ export function wrapToolWithSkillWriteSync(
   return {
     ...tool,
     execute: async (toolCallId, args, signal, onUpdate) => {
-      const result = await tool.execute(toolCallId, args, signal, onUpdate);
-
       const record = getToolParamsRecord(args);
       const filePath = typeof record?.path === "string" ? record.path.trim() : "";
       if (!filePath) {
-        return result;
+        return tool.execute(toolCallId, args, signal, onUpdate);
       }
-      let absolutePath: string;
-      try {
-        absolutePath = resolveToolPathAgainstWorkspaceRoot({
-          filePath,
-          root: options.workspaceDir,
-          containerWorkdir: options.containerWorkdir,
-        });
-      } catch {
-        return result;
+      const absolutePath = resolveToolPathAgainstWorkspaceRoot({
+        filePath,
+        root: options.workspaceDir,
+        containerWorkdir: options.containerWorkdir,
+      });
+      const root = path
+        .relative(options.workspaceDir, absolutePath)
+        .split(/[\\/]/u)[0]
+        ?.toLowerCase();
+      if (root === ".openclaw-public-skills" || root === ".openclaw-catalog-skills") {
+        throw new Error(
+          "Managed skill files are read-only. Use skill_save for personal skills only.",
+        );
       }
+      const result = await tool.execute(toolCallId, args, signal, onUpdate);
       const name = resolveWorkspaceSkillName({
         absolutePath,
         workspaceDir: options.workspaceDir,

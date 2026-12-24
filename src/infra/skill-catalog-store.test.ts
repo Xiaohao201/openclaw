@@ -222,6 +222,31 @@ describe("direct versioned skill saves", () => {
     });
     expect(pool).not.toHaveBeenCalled();
   });
+  it.each(["142", "999"])(
+    "denies public resource and script edits with admin list %s",
+    async (admins) => {
+      vi.stubEnv("SKILL_ADMIN_ACCOUNT_IDS", admins);
+      const { db, pool } = fixture({ row: { ...own, scope: "public" } });
+      const edit = {
+        id: 7,
+        expectedVersion: 1,
+        resourceUpdates: [resource],
+        scriptUpdates: [
+          { script_name: "scripts/run.py", script_content: "print(1)", language: "python" },
+        ],
+      };
+      expect(await saveCatalogSkillDirect({ ...request, input: edit }, { pool })).toMatchObject({
+        ok: false,
+        code: "SKILL_NOT_AVAILABLE",
+        retryable: false,
+      });
+      expect(db.execute.mock.calls.some(([sql]) => /^(INSERT|UPDATE|DELETE)/u.test(sql))).toBe(
+        false,
+      );
+      expect(db.rollback).toHaveBeenCalledOnce();
+      expect(db.commit).not.toHaveBeenCalled();
+    },
+  );
   it("requires an existing trusted principal", async () => {
     const { db, pool } = fixture({ principal: false });
     expect(await saveCatalogSkillDirect(request, { pool })).toMatchObject({

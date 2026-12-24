@@ -130,6 +130,17 @@ it("adds and updates attachments without DELETE permission, preserving omitted p
   );
 });
 
+it("rejects public attachments under the row lock before touching resources", async () => {
+  db.execute.mockResolvedValueOnce([[{ ...row, user_id: 126, category: "builtin" }]]);
+  await expect(updateSkill(337, { resources: [] }, 126)).rejects.toThrow(/read-only/);
+  expect(db.execute).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("FOR UPDATE"),
+    [337, 126],
+  );
+  expect(db.rollback).toHaveBeenCalledOnce();
+  expect(db.commit).not.toHaveBeenCalled();
+});
+
 it("checks ownership before incremental writes and rejects mixed modes", async () => {
   expect(await updateSkill(337, { resourceUpdates: [] }, 999)).toBeNull();
   expect(db.execute.mock.calls.some(([sql]) => String(sql).includes("skill_resources"))).toBe(

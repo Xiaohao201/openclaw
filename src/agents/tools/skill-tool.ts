@@ -8,13 +8,16 @@ import {
   validateSkillResources,
 } from "../../infra/skill-resources.js";
 import {
+  canEditSkillInChat,
   createSkill,
   getSkillByName,
   getSkillResourceForUser,
   getSkillResourcesForUser,
   invalidateSkillsMaterializeCache,
+  isLegacySharedSkill,
   listSkills,
   materializeSkillsForUser,
+  PUBLIC_SKILL_READ_ONLY,
   resolveSkillUserId,
   saveSkillToCatalog,
   type SkillRow,
@@ -66,7 +69,7 @@ type SkillToolOptions = {
 function resolveTrustedUserId(opts?: SkillToolOptions): number {
   const raw = resolveSkillUserId(opts?.agentSessionKey, opts?.agentId);
   const numeric = raw ? Number(raw) : Number.NaN;
-  if (!raw || !Number.isInteger(numeric) || numeric <= 0) {
+  if (!raw || !Number.isSafeInteger(numeric) || numeric <= 0) {
     throw new ToolInputError(
       "skill tools require a per-user agent session: could not resolve a numeric user id from the current session.",
     );
@@ -161,7 +164,16 @@ const SkillListToolSchema = Type.Object({
  * otherwise route around with the generic file tools.
  */
 const DB_IS_SOURCE_OF_TRUTH_NOTE =
-  "The skill library (database) is the source of truth: `workspace/skills/<name>/SKILL.md` is a read-only projection that gets overwritten from it, so editing that file with `write`/`edit` changes nothing.";
+  "Use skill_get to check canEditInChat before offering edits. Never infer ownership from visibility or edit projected workspace files. " +
+  PUBLIC_SKILL_READ_ONLY;
+
+function skillAccess(row: SkillRow, userId: number) {
+  const canEditInChat = canEditSkillInChat(row, userId);
+  return {
+    canEditInChat,
+    ...(unifiedSkillsEnabled() ? { version: row.current_version, scope: row.scope } : {}),
+  };
+}
 
 async function loadExistingSkill(name: string, userId: number): Promise<SkillRow | null> {
   try {
@@ -207,6 +219,13 @@ export function createSkillSaveTool(opts?: SkillToolOptions): AnyAgentTool {
 
       const name = validateSkillName(readStringParam(params, "name", { required: true }));
       const existing = await loadExistingSkill(name, userId);
+      const category = readStringParam(params, "category");
+      if (
+        (existing && !canEditSkillInChat(existing, userId)) ||
+        isLegacySharedSkill(userId, name, category)
+      ) {
+        throw new ToolInputError(PUBLIC_SKILL_READ_ONLY);
+      }
 
       const description = readStringParam(params, "description");
       if (description && description.length > MAX_DESCRIPTION_LEN) {
@@ -221,7 +240,6 @@ export function createSkillSaveTool(opts?: SkillToolOptions): AnyAgentTool {
           `no skill named "${name}" exists yet, so this creates a new one: both description and content are required.`,
         );
       }
-      const category = readStringParam(params, "category");
       if (params.resources !== undefined && params.resourceUpdates !== undefined) {
         throw new ToolInputError("resources and resourceUpdates are mutually exclusive");
       }
@@ -243,7 +261,7 @@ export function createSkillSaveTool(opts?: SkillToolOptions): AnyAgentTool {
       let id: number;
       try {
         if (existing) {
-          await updateSkill(
+          const updated = await updateSkill(
             existing.id,
             {
               slug: name,
@@ -259,6 +277,9 @@ export function createSkillSaveTool(opts?: SkillToolOptions): AnyAgentTool {
             },
             userId,
           );
+          if (!updated) {
+            throw new Error("Skill no longer available");
+          }
           action = "updated";
           id = existing.id;
         } else {
@@ -324,7 +345,7 @@ export function createSkillGetTool(opts?: SkillToolOptions): AnyAgentTool {
   return {
     label: "Read skill",
     name: "skill_get",
-    description: `Read one of this user's saved skills — its description and full SKILL.md body — from the skill library. Attachment contents are not included; use skill_resource_get with the skill name and one resources[].path or scripts[].path when needed, without relying on local files. In unified mode, use the returned id and version as expectedVersion for skill_save; use scriptUpdates to edit scripts. ${DB_IS_SOURCE_OF_TRUTH_NOTE}`,
+    description: `Read a visible skill and its edit permissions. Use skill_resource_get for attachment contents. Only when canEditInChat is true, edit a unified skill with skill_save using its id and version as expectedVersion. ${DB_IS_SOURCE_OF_TRUTH_NOTE}`,
     parameters: SkillGetToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
@@ -353,11 +374,13 @@ export function createSkillGetTool(opts?: SkillToolOptions): AnyAgentTool {
       } catch {
         throw new ToolInputError("Could not read skill attachments right now. Please try again.");
       }
+      const access = skillAccess(row, userId);
       return jsonResult({
         ok: true,
         found: true,
         id: row.id,
-        ...(unifiedSkillsEnabled() ? { version: row.current_version, scope: row.scope } : {}),
+        ...access,
+        ...(!access.canEditInChat ? { editPolicy: PUBLIC_SKILL_READ_ONLY } : {}),
         name: row.slug ?? row.name,
         title: row.name,
         description: row.description ?? "",
@@ -431,7 +454,7 @@ export function createSkillListTool(opts?: SkillToolOptions): AnyAgentTool {
   return {
     label: "List skills",
     name: "skill_list",
-    description: `List this user's saved skills with their names and descriptions. Use it to resolve the exact name the user means before skill_get / skill_save. ${DB_IS_SOURCE_OF_TRUTH_NOTE}`,
+    description: `List visible skills and their edit permissions. ${DB_IS_SOURCE_OF_TRUTH_NOTE}`,
     parameters: SkillListToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
@@ -453,7 +476,7 @@ export function createSkillListTool(opts?: SkillToolOptions): AnyAgentTool {
         total,
         skills: skills.map((row) => ({
           id: row.id,
-          ...(unifiedSkillsEnabled() ? { version: row.current_version, scope: row.scope } : {}),
+          ...skillAccess(row, userId),
           name: row.slug ?? row.name,
           title: row.name,
           description: row.description ?? "",
