@@ -138,6 +138,7 @@ export async function compactEmbeddedPiSession(
             reasoningLevel: params.reasoningLevel,
             bashElevated: params.bashElevated,
             extraSystemPrompt: params.extraSystemPrompt,
+            systemPromptIdentity: params.systemPromptIdentity,
             ownerNumbers: params.ownerNumbers,
           }),
         };

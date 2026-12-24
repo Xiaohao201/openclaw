@@ -216,6 +216,23 @@ describe("buildAgentSystemPrompt", () => {
     expect(prompt).toContain("<final>...</final>");
   });
 
+  it("replaces the default identity for a single run and preserves a stable prompt", () => {
+    const params = {
+      workspaceDir: "/tmp/openclaw",
+      systemPromptIdentity: "本轮身份",
+      extraSystemPrompt: "本轮说明",
+    };
+    const prompt = buildAgentSystemPrompt(params);
+    expect(prompt).toBe(buildAgentSystemPrompt(params));
+    expect(prompt.startsWith("本轮身份")).toBe(true);
+    expect(prompt).not.toContain("观舆卫士");
+    expect(prompt).toContain("本轮说明");
+    expect(buildAgentSystemPrompt({ ...params, promptMode: "minimal" })).toContain("本轮身份");
+    expect(buildAgentSystemPrompt({ ...params, systemPromptIdentity: "   " })).toContain(
+      "观舆卫士",
+    );
+  });
+
   it("uses the Suheng Public Opinion Guardian identity and omits the CLI quick reference section", () => {
     const prompt = buildAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw",

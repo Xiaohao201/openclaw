@@ -147,6 +147,7 @@ export const AgentParamsSchema = Type.Object(
     bestEffortDeliver: Type.Optional(Type.Boolean()),
     lane: Type.Optional(Type.String()),
     extraSystemPrompt: Type.Optional(Type.String()),
+    systemPromptIdentity: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
     skillFilter: Type.Optional(Type.Array(NonEmptyString, { maxItems: 200 })),
     toolsAllow: Type.Optional(Type.Array(NonEmptyString, { maxItems: 200 })),
     disableTools: Type.Optional(Type.Boolean()),

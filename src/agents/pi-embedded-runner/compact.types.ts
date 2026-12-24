@@ -52,6 +52,7 @@ export type CompactEmbeddedPiSessionParams = {
   lane?: string;
   enqueue?: CommandQueueEnqueueFn;
   extraSystemPrompt?: string;
+  systemPromptIdentity?: string;
   ownerNumbers?: string[];
   abortSignal?: AbortSignal;
   /** Allow runtime plugins for this compaction to late-bind the gateway subagent. */

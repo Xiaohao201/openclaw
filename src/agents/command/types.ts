@@ -78,6 +78,7 @@ export type AgentCommandOpts = {
   lane?: string;
   runId?: string;
   extraSystemPrompt?: string;
+  systemPromptIdentity?: string;
   /** Optional per-run skill allowlist, intersected with the agent's configured filter. */
   skillFilter?: string[];
   /** Optional per-run tool allowlist; only tools that also pass normal policy are exposed. */

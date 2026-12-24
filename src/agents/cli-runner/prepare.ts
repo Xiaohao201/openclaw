@@ -78,7 +78,11 @@ export async function prepareCliRunContext(
     authProfileId: params.authProfileId,
   });
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
-  const extraSystemPromptHash = hashCliSessionText(extraSystemPrompt);
+  const extraSystemPromptHash = hashCliSessionText(
+    params.systemPromptIdentity
+      ? JSON.stringify([params.systemPromptIdentity, extraSystemPrompt])
+      : extraSystemPrompt,
+  );
   const modelId = (params.model ?? "default").trim() || "default";
   const normalizedModel = normalizeCliModel(modelId, backendResolved.config);
   const modelDisplay = `${params.provider}/${modelId}`;
@@ -191,6 +195,7 @@ export async function prepareCliRunContext(
       config: params.config,
       defaultThinkLevel: params.thinkLevel,
       extraSystemPrompt,
+      systemPromptIdentity: params.systemPromptIdentity,
       ownerNumbers: params.ownerNumbers,
       heartbeatPrompt,
       docsPath: docsPath ?? undefined,

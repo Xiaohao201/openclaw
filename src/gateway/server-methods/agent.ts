@@ -317,6 +317,7 @@ export const agentHandlers: GatewayRequestHandlers = {
       groupSpace?: string;
       lane?: string;
       extraSystemPrompt?: string;
+      systemPromptIdentity?: string;
       skillFilter?: string[];
       toolsAllow?: string[];
       disableTools?: boolean;
@@ -881,6 +882,7 @@ export const agentHandlers: GatewayRequestHandlers = {
         runId,
         lane: request.lane,
         extraSystemPrompt: request.extraSystemPrompt,
+        systemPromptIdentity: request.systemPromptIdentity,
         skillFilter: request.skillFilter,
         toolsAllow: request.toolsAllow,
         disableTools: request.disableTools,

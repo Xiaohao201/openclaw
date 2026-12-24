@@ -11,6 +11,7 @@ export type SubagentRunParams = {
   provider?: string;
   model?: string;
   extraSystemPrompt?: string;
+  systemPromptIdentity?: string;
   /** Optional per-run skill allowlist, intersected with the target agent's configured filter. */
   skillFilter?: string[];
   /** Optional per-run tool allowlist. This can only narrow the target agent's tool policy. */

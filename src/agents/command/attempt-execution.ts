@@ -274,6 +274,7 @@ export function runAgentAttempt(params: {
         timeoutMs: params.timeoutMs,
         runId: params.runId,
         extraSystemPrompt: params.opts.extraSystemPrompt,
+        systemPromptIdentity: params.opts.systemPromptIdentity,
         cliSessionId: nextCliSessionId,
         cliSessionBinding:
           nextCliSessionId === cliSessionBinding?.sessionId ? cliSessionBinding : undefined,
@@ -388,6 +389,7 @@ export function runAgentAttempt(params: {
     lane: params.opts.lane,
     abortSignal: params.opts.abortSignal,
     extraSystemPrompt: params.opts.extraSystemPrompt,
+    systemPromptIdentity: params.opts.systemPromptIdentity,
     toolsAllow: params.opts.toolsAllow,
     disableTools: params.opts.disableTools,
     systemPromptMode: params.opts.systemPromptMode,

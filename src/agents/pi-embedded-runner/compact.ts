@@ -701,6 +701,7 @@ export async function compactEmbeddedPiSessionDirect(
           defaultThinkLevel,
           reasoningLevel: params.reasoningLevel ?? "off",
           extraSystemPrompt: params.extraSystemPrompt,
+          systemPromptIdentity: params.systemPromptIdentity,
           ownerNumbers: params.ownerNumbers,
           ownerDisplay: ownerDisplay.ownerDisplay,
           ownerDisplaySecret: ownerDisplay.ownerDisplaySecret,

@@ -75,6 +75,7 @@ function createHistoryManagerMock() {
     createdAt: new Date(),
   });
   const historyManager = {
+    getSystemPrompts: vi.fn().mockResolvedValue(undefined),
     getRecord,
     updateResponse,
     updateMetadata,
@@ -995,6 +996,41 @@ describe("processChatMessage", () => {
     expect(new Set(calls.map((call) => call.systemPromptMode)).size).toBe(1);
   });
 
+  it("refreshes the system and writing instructions between turns and keeps them out of user messages", async () => {
+    const { historyManager } = createHistoryManagerMock();
+    const readPrompt = vi
+      .fn()
+      .mockResolvedValueOnce({ writing: "先说影响范围" })
+      .mockResolvedValueOnce({ writing: "先说影响范围" })
+      .mockResolvedValueOnce({
+        writing: "先交代事件进展",
+        chat: "对话新规",
+        identity: "自定义身份",
+      });
+    historyManager.getSystemPrompts = readPrompt;
+    const calls: SubagentRunParams[] = [];
+    const runtime = createRuntimeMock({
+      workspaceDir,
+      onRun: () => {},
+      onRunArgs: (args) => calls.push(args),
+      sessionMessages: [{ role: "assistant", content: "完成" }],
+    });
+    for (let i = 0; i < 3; i++) {
+      await processChatMessage(createChatMessage(), historyManager, mercureConfig, runtime, logger);
+    }
+    expect(calls).toHaveLength(3);
+    expect(calls[0].extraSystemPrompt).toContain("先说影响范围");
+    expect(calls[0].message).not.toContain("先说影响范围");
+    expect(calls[1].extraSystemPrompt).toEqual(calls[0].extraSystemPrompt);
+    expect(calls[2].extraSystemPrompt).toContain("先交代事件进展");
+    expect(calls[2].extraSystemPrompt).not.toContain("先说影响范围");
+    expect(calls[2].extraSystemPrompt).not.toContain("不得从样本推算全量");
+    expect(calls[2].extraSystemPrompt).toContain("对话新规");
+    expect(calls[2].systemPromptIdentity).toBe("自定义身份");
+    expect(calls[2].message).not.toContain("对话新规");
+    expect(calls[2].extraSystemPrompt).toContain("内部自查");
+  });
+
   it("keeps the Chinese language policy stable across ordinary, skill, and explicit English turns", async () => {
     const calls: SubagentRunParams[] = [];
     const runtime = createRuntimeMock({
@@ -1029,6 +1065,9 @@ describe("processChatMessage", () => {
       expect(call.extraSystemPrompt?.startsWith(SUHENG_RUNTIME_SYSTEM_PROMPT)).toBe(true);
       expect(call.extraSystemPrompt).toContain("默认使用简体中文");
       expect(call.extraSystemPrompt).toContain("从第一句开始");
+      expect(call.extraSystemPrompt).toContain("非专业读者");
+      expect(call.extraSystemPrompt).toContain("生造");
+      expect(call.extraSystemPrompt).toContain("引号");
       expect(call.extraSystemPrompt).toContain("只有用户明确要求其他语言或翻译时");
     }
     expect(calls[2].message).toContain("请用英文撰写本次回复。");
