@@ -592,6 +592,7 @@ public struct AgentParams: Codable, Sendable {
     public let besteffortdeliver: Bool?
     public let lane: String?
     public let extrasystemprompt: String?
+    public let systempromptidentity: String?
     public let skillfilter: [String]?
     public let toolsallow: [String]?
     public let disabletools: Bool?
@@ -627,6 +628,7 @@ public struct AgentParams: Codable, Sendable {
         besteffortdeliver: Bool?,
         lane: String?,
         extrasystemprompt: String?,
+        systempromptidentity: String?,
         skillfilter: [String]?,
         toolsallow: [String]?,
         disabletools: Bool?,
@@ -661,6 +663,7 @@ public struct AgentParams: Codable, Sendable {
         self.besteffortdeliver = besteffortdeliver
         self.lane = lane
         self.extrasystemprompt = extrasystemprompt
+        self.systempromptidentity = systempromptidentity
         self.skillfilter = skillfilter
         self.toolsallow = toolsallow
         self.disabletools = disabletools
@@ -697,6 +700,7 @@ public struct AgentParams: Codable, Sendable {
         case besteffortdeliver = "bestEffortDeliver"
         case lane
         case extrasystemprompt = "extraSystemPrompt"
+        case systempromptidentity = "systemPromptIdentity"
         case skillfilter = "skillFilter"
         case toolsallow = "toolsAllow"
         case disabletools = "disableTools"

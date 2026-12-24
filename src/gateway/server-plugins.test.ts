@@ -611,6 +611,7 @@ describe("loadGatewayPlugins", () => {
       message: "analyze the current topic",
       toolsAllow: ["feed_query", "web_search"],
       systemPromptMode: "minimal",
+      systemPromptIdentity: "Temporary analyst",
       bootstrapContextMode: "lightweight",
       deliver: false,
     });
@@ -619,6 +620,7 @@ describe("loadGatewayPlugins", () => {
       sessionKey: "s-runtime-narrowing",
       toolsAllow: ["feed_query", "web_search"],
       systemPromptMode: "minimal",
+      systemPromptIdentity: "Temporary analyst",
       bootstrapContextMode: "lightweight",
     });
   });

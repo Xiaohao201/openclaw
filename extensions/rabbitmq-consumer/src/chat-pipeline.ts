@@ -45,7 +45,7 @@ import { normalizeChineseProseQuotes, sanitizeInternalRefs } from "./sanitize-ou
 import { deduplicateSkillContext, readActiveSkillHistory } from "./session-skill-context.js";
 import type { ResolvedSkill, SkillLookup } from "./skill-lookup.js";
 import { buildSuhengDesignContext, suhengDesignReason } from "./suheng-design-context.js";
-import { SUHENG_RUNTIME_SYSTEM_PROMPT } from "./suheng-runtime-context.js";
+import { buildSuhengSystemPrompt } from "./suheng-runtime-context.js";
 import { buildSuhengWorkspaceContext, suhengWorkspaceReason } from "./suheng-workspace-context.js";
 import { ToolActivityNarrator, type ActivityStep, type StepCategory } from "./tool-activity.js";
 import { PendingTopicCancellation, pickTopicByLlm } from "./topic-llm-picker.js";
@@ -1538,6 +1538,11 @@ export async function processChatMessage(
       if (options?.abortSignal?.aborted) {
         return await finishCancelledBeforeRun();
       }
+      const prompts = await historyManager.getSystemPrompts(logger);
+      const systemPrompt = buildSuhengSystemPrompt(prompts);
+      if (options?.abortSignal?.aborted) {
+        return await finishCancelledBeforeRun();
+      }
       const dispatchId = randomUUID();
       if (cancellation && !(await cancellation.claim(dispatchId))) {
         const latest = await historyManager.getRecord(chatMsg.historyId, historyDbContext, true);
@@ -1592,7 +1597,8 @@ export async function processChatMessage(
             idempotencyKey: dispatchId,
             sessionKey,
             message: `${inferredBuiltinSkillDirective}${ackDirective}${attachmentDirective}${certImageDirective}${memoryDirective}${citationDirective}${suhengWorkspaceContext}${suhengDesignContext}[userId:${userId}]${topicContext} ${turnSkillContext.message}${templateContext}${turnSkillContext.skillContext}`,
-            extraSystemPrompt: `${SUHENG_RUNTIME_SYSTEM_PROMPT}\n本轮独立输出目录：${executionWorkspace}。所有新建脚本、中间数据及成品均写入此目录。共享工作区 ${workspace} 的资料只读；修改旧报告须先复制到本轮目录。exec 默认工作目录为本轮目录；不要通过 cd 或绝对写入路径覆盖共享文件。已经发送、上传、提交的操作不可通过暂停撤销，结果未知时先查询状态，不要自动重复执行。`,
+            systemPromptIdentity: prompts?.identity,
+            extraSystemPrompt: `${systemPrompt}\n本轮独立输出目录：${executionWorkspace}。所有新建脚本、中间数据及成品均写入此目录。共享工作区 ${workspace} 的资料只读；修改旧报告须先复制到本轮目录。exec 默认工作目录为本轮目录；不要通过 cd 或绝对写入路径覆盖共享文件。已经发送、上传、提交的操作不可通过暂停撤销，结果未知时先查询状态，不要自动重复执行。`,
             systemPromptMode: builtinSkillName ? "full" : "minimal",
             bootstrapContextMode: "lightweight",
             ...(chatMsg.skillRefs !== undefined

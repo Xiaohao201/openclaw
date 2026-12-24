@@ -341,6 +341,7 @@ implemented in `src/gateway/server-methods/*.ts`.
 - `agent` accepts optional per-run narrowing fields such as `skillFilter`,
   `toolsAllow`, `systemPromptMode`, and `bootstrapContextMode`; these do not
   widen the configured agent policy.
+- The optional `systemPromptIdentity` string on an agent request replaces the opening identity for that run only (1 to 1,000 characters). The configured tool policy and session identity stay unchanged.
 - `agent.wait` waits for a run to finish and returns the terminal snapshot when
   available.
 

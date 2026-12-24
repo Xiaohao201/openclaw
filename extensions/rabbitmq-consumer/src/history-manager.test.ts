@@ -41,6 +41,34 @@ describe("HistoryManager retried reads and response writes", () => {
     vi.clearAllMocks();
   });
 
+  it("reads current writing settings and falls back safely without logging prompt text", async () => {
+    mockExecute
+      .mockResolvedValueOnce([
+        [
+          { id: 2, prompt: "原系统" },
+          { id: 4, prompt: "身份" },
+          { id: 1, prompt: "  客户汇报  " },
+        ],
+        undefined,
+      ])
+      .mockResolvedValueOnce([
+        [
+          { id: 1, prompt: "x".repeat(4001) },
+          { id: 2, prompt: "新版" },
+        ],
+        undefined,
+      ])
+      .mockRejectedValueOnce(new Error("private database error"));
+    expect(await manager.getSystemPrompts(context.logger)).toEqual({
+      writing: "客户汇报",
+      chat: "原系统",
+      identity: "身份",
+    });
+    expect(await manager.getSystemPrompts(context.logger)).toEqual({ chat: "新版" });
+    expect(await manager.getSystemPrompts(context.logger)).toBeUndefined();
+    expect(JSON.stringify(context.logger.warn.mock.calls)).not.toContain("private database error");
+  });
+
   it("checks the entire batch against each original user and session on the writer", async () => {
     mockExecute.mockResolvedValueOnce([
       [

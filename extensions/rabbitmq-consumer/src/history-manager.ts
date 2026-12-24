@@ -110,6 +110,46 @@ export class HistoryManager {
     return this.writerPool ?? this.getReaderPool();
   }
 
+  /** One consistent read per generation. Missing rows fall back independently during upgrades. */
+  async getSystemPrompts(logger: { warn: (message: string) => void }) {
+    try {
+      const pool = this.getWriterPool();
+      const [rows] = await pool.execute<mysql.RowDataPacket[]>({
+        sql: "SELECT id, COALESCE(content, default_content) AS prompt FROM lobster_writing_prompt WHERE id IN (1, 2, 4)",
+        timeout: 1500,
+      });
+      const prompts: { writing?: string; chat?: string; identity?: string } = {};
+      for (const row of rows) {
+        const value: unknown = row.prompt;
+        const limit = row.id === 4 ? 1000 : row.id === 1 ? 4000 : 12000;
+        if (
+          typeof value !== "string" ||
+          !value.trim() ||
+          value.length > limit ||
+          /\p{Cc}/u.test(value.replace(/[\r\n\t]/g, ""))
+        ) {
+          continue;
+        }
+        if (row.id === 1) {
+          prompts.writing = value.trim();
+        }
+        if (row.id === 2) {
+          prompts.chat = value.trim();
+        }
+        if (row.id === 4) {
+          prompts.identity = value.trim();
+        }
+      }
+      if (Object.keys(prompts).length > 0) {
+        return prompts;
+      }
+    } catch {
+      // Avoid logging database details or prompt text.
+    }
+    logger.warn("[SUHENG] System prompts unavailable; using built-in defaults.");
+    return undefined;
+  }
+
   /** Create this manager's isolated table by copying the deployed history schema. */
   async ensureTableLike(sourceTable = DEFAULT_HISTORY_TABLE): Promise<void> {
     const sourceTableSql = quoteTableIdentifier(sourceTable);

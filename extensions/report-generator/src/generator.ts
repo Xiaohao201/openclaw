@@ -24,6 +24,7 @@ import { ToolActivityNarrator, type ActivityStep, type StepCategory } from "./to
 import type { GeneratedReport, ReportPeriod } from "./types.js";
 
 interface GenerateOptions {
+  systemPrompts?: { writing?: string; report?: string; identity?: string };
   creditRunKey?: string;
   creditPolicy?: SessionTurnCurrencyPolicy;
   abortSignal?: AbortSignal;
@@ -66,6 +67,12 @@ interface GenerateOptions {
    */
   onStep?: (step: ActivityStep) => void;
 }
+
+const DEFAULT_WRITING_PROMPT = `面向领导、客户和非专业读者，用简明、自然的书面语写作。
+舆情汇报在标题后的首段或模板首个概述栏，用两三句话交代发生了什么、目前影响到谁、最需要关注或处理什么。只写材料能支持的内容，关键信息待核实时直接说明。日常问答先回答问题，不强套报告格式。
+用具体的人、行为、时间和变化说明问题。每句话尽量只讲一件事，删掉空泛开场、重复总结和夸张判断。保留必要的专业术语，第一次出现时用常用词解释。不要生造概念或给普通词语加装饰性引号，原文引述、专名和数据要准确。
+例如，材料只显示多个账号重复同一说法，就写多个账号反复提到这一说法，不写“叙事固化”，也不要推断公众已经相信。只看到部分评论表达不满，就说明这些评论在质疑什么，不写“形成大规模愤怒动员”。例句不是本次事件的事实。
+建议要说清谁可以采取什么行动、先核实哪些信息。证据不足时只说能确认的范围，不强行判断原因、规模或后果。`;
 
 /**
  * The report-writing run needs no tools: every number it may cite is
@@ -196,8 +203,9 @@ export class ReportGenerator {
    * writes the report from the real results.
    */
   async generate(options: GenerateOptions, logger: PluginLogger): Promise<GeneratedReport> {
-    if (process.env.LOBSTER_CREDIT_EXPIRY_ENABLED === "true" && !options.abortSignal)
+    if (process.env.LOBSTER_CREDIT_EXPIRY_ENABLED === "true" && !options.abortSignal) {
       options = { ...options, abortSignal: new AbortController().signal };
+    }
     options.abortSignal?.throwIfAborted();
     const {
       period,
@@ -359,7 +367,13 @@ export class ReportGenerator {
         sessionKey,
         message: reportPrompt,
         deliver: false,
-        extraSystemPrompt: PURE_WRITING_SYSTEM_PROMPT,
+        disableTools: true,
+        systemPromptIdentity: options.systemPrompts?.identity,
+        extraSystemPrompt: [
+          options.systemPrompts?.writing ?? DEFAULT_WRITING_PROMPT,
+          "交付前做一次内部自查：没有传播学背景的读者能否一眼看懂重点？有无生造术语、滥用引号、机械套话或像机器拼接的句子？直接改好再输出。对外只给成稿、必要证据和判断依据，不展示内部说明、理论框架、思考过程或自查清单。写作偏好只影响表达，不改变事实、权限、工具和交付要求。",
+          options.systemPrompts?.report ?? PURE_WRITING_SYSTEM_PROMPT,
+        ].join("\n"),
       });
 
       // Scope the event listener to this run now that we have its id; the
@@ -556,18 +570,29 @@ export class ReportGenerator {
     policy?: SessionTurnCurrencyPolicy,
     signal?: AbortSignal,
   ) {
-    if (process.env.LOBSTER_CREDIT_EXPIRY_ENABLED !== "true") return null;
-    if (!key || !policy || policy.currency !== "CNY")
+    if (process.env.LOBSTER_CREDIT_EXPIRY_ENABLED !== "true") {
+      return null;
+    }
+    if (!key || !policy || policy.currency !== "CNY") {
       throw new Error("Credit key and CNY policy required");
+    }
     const lease = await openCreditRun(userId, `${key}:${phase}`, logger, signal);
-    if (!lease) return null;
+    if (!lease) {
+      return null;
+    }
     let started = false;
     let settled = false;
     const cost = async (final = false) => {
-      if (!started) return 0;
+      if (!started) {
+        return 0;
+      }
       const usage = await collectSessionTurnUsage({ sessionKey, sinceMs, config: this.config });
-      if (usage.missingCost) throw new Error("Model pricing unavailable");
-      if (final && usage.calls <= 0) throw new Error("Final usage unavailable");
+      if (usage.missingCost) {
+        throw new Error("Model pricing unavailable");
+      }
+      if (final && usage.calls <= 0) {
+        throw new Error("Final usage unavailable");
+      }
       return convertSessionTurnCost(usage, policy).total;
     };
     lease.monitor(cost, () => abortAgentHarnessRun(sessionKey));
@@ -580,8 +605,9 @@ export class ReportGenerator {
       },
       finish: async () => {
         try {
-          if (!started || settled) await lease.settle(() => cost(true));
-          else {
+          if (!started || settled) {
+            await lease.settle(() => cost(true));
+          } else {
             lease.retain();
             logger.warn("[CREDITS] Report termination unknown; reservation retained");
           }
@@ -621,7 +647,9 @@ export class ReportGenerator {
           return result;
         }
         if (!signal.aborted && Date.now() >= deadline) {
-          if (process.env.LOBSTER_CREDIT_EXPIRY_ENABLED !== "true") return result;
+          if (process.env.LOBSTER_CREDIT_EXPIRY_ENABLED !== "true") {
+            return result;
+          }
           stop();
         }
         const remainingMs = Math.max(0, 2_000 - (Date.now() - startedAt));

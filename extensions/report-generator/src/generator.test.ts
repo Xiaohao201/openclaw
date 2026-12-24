@@ -329,10 +329,53 @@ describe("ReportGenerator no-tools system prompt", () => {
     for (const run of reportRuns) {
       expect(run.extraSystemPrompt).toContain("默认使用简体中文");
       expect(run.extraSystemPrompt).toContain("从第一句开始");
+      expect(run.extraSystemPrompt).toContain("非专业读者");
+      expect(run.extraSystemPrompt).toContain("生造");
+      expect(run.extraSystemPrompt).toContain("引号");
       expect(run.extraSystemPrompt).toContain("只有用户明确要求其他语言或翻译时");
     }
     expect(reportRuns[1].extraSystemPrompt).toBe(reportRuns[0].extraSystemPrompt);
     expect(reportRuns[1].message).toContain("请用英文撰写报告。");
+  });
+
+  it("applies the current style only to report writing and keeps tool restrictions", async () => {
+    const runs: Record<string, unknown>[] = [];
+    const generator = new ReportGenerator(
+      runtimeStreaming(["# 报告\n数据"], "ok", (params) => runs.push(params)),
+    );
+    for (const writingPrompt of ["先写影响", "先说结论"]) {
+      await generator.generate(
+        { ...baseOptions, systemPrompts: { writing: writingPrompt } },
+        logger,
+      );
+    }
+    const writing = runs.filter((p) => !String(p.sessionKey).includes("report-plan"));
+    expect(writing[0].extraSystemPrompt).toContain("先写影响");
+    expect(writing[1].extraSystemPrompt).toContain("先说结论");
+    expect(writing[1].extraSystemPrompt).not.toContain("先写影响");
+    expect(writing[1].extraSystemPrompt).toContain("禁止调用任何工具");
+    expect(writing[1].extraSystemPrompt).toContain("内部自查");
+    expect(writing[1].message).not.toContain("先说结论");
+    for (const run of runs.filter((p) => String(p.sessionKey).includes("report-plan"))) {
+      expect(run.extraSystemPrompt).not.toMatch(/先写影响|先说结论/);
+    }
+  });
+
+  it("replaces the original report instructions without exposing them to the planning run", async () => {
+    const runs: Record<string, unknown>[] = [];
+    const generator = new ReportGenerator(
+      runtimeStreaming(["# 报告\n数据"], "ok", (params) => runs.push(params)),
+    );
+    await generator.generate(
+      { ...baseOptions, systemPrompts: { identity: "专属身份", report: "专属报告规则" } },
+      logger,
+    );
+    const run = runs.find((p) => !String(p.sessionKey).includes("report-plan"))!;
+    expect(run.systemPromptIdentity).toBe("专属身份");
+    expect(run.extraSystemPrompt).toContain("专属报告规则");
+    expect(run.extraSystemPrompt).not.toContain("本次运行是纯写作任务");
+    expect(run.disableTools).toBe(true);
+    expect(run.message).not.toContain("专属报告规则");
   });
 
   it("sends a tool-ban extraSystemPrompt with the report-writing run", async () => {
@@ -441,7 +484,9 @@ it("retains unknown report usage instead of settling it as zero", async () => {
       logger,
     );
     expect(finalCosts).toHaveLength(2);
-    for (const read of finalCosts) await expect(read()).rejects.toThrow("Final usage unavailable");
+    for (const read of finalCosts) {
+      await expect(read()).rejects.toThrow("Final usage unavailable");
+    }
   } finally {
     vi.unstubAllEnvs();
   }

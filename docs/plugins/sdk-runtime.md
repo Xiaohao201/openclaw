@@ -56,6 +56,8 @@ Assistant text is never upload evidence. `deliveryLinks` optionally appends link
 observed with delivery enabled. The constructor accepts a custom storage domain
 and path prefix in addition to the default artifact location.
 
+With Gateway protocol v3, `api.runtime.subagent.run` accepts an optional `systemPromptIdentity` (up to 1,000 characters). It replaces the opening identity in the generated prompt for one run. Omit it to use the default. A configured full prompt override still takes precedence. Use trusted configuration for this field and keep user input in `message`.
+
 Use `api.runtime.subagent.getSessionMessages({ sessionKey })` to read the current
 session at delivery time. Its default window is the latest 200 messages; artifacts
 outside that window cannot be verified from this read. Do not reuse evidence across

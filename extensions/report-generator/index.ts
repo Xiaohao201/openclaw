@@ -345,6 +345,7 @@ export default definePluginEntry({
                     logger,
                   ),
                 template: rawTemplate,
+                systemPrompts: await templateLoader.getSystemPrompts(logger),
                 userId: String(task.uid),
                 topicId: task.topicId,
                 slaveTopicId: task.slaveTopicId,

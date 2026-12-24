@@ -24,6 +24,7 @@ export type EmbeddedCompactionRuntimeContext = {
   reasoningLevel?: ReasoningLevel;
   bashElevated?: ExecElevatedDefaults;
   extraSystemPrompt?: string;
+  systemPromptIdentity?: string;
   ownerNumbers?: string[];
 };
 
@@ -89,6 +90,7 @@ export function buildEmbeddedCompactionRuntimeContext(params: {
   reasoningLevel?: ReasoningLevel;
   bashElevated?: ExecElevatedDefaults;
   extraSystemPrompt?: string;
+  systemPromptIdentity?: string;
   ownerNumbers?: string[];
 }): EmbeddedCompactionRuntimeContext {
   const resolved = resolveEmbeddedCompactionTarget({
@@ -118,6 +120,7 @@ export function buildEmbeddedCompactionRuntimeContext(params: {
     reasoningLevel: params.reasoningLevel,
     bashElevated: params.bashElevated,
     extraSystemPrompt: params.extraSystemPrompt,
+    systemPromptIdentity: params.systemPromptIdentity,
     ownerNumbers: params.ownerNumbers,
   };
 }
