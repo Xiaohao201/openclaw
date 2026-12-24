@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { planWeChatSetup } from "./wechat-setup.js";
 
 describe("WeChat server setup", () => {
-  it("adds only the optional WeChat tool and keeps the existing profile and plugin settings", () => {
+  it("adds the WeChat tool and keeps the existing profile and plugin settings", () => {
     const previous: OpenClawConfig = {
       plugins: {
         allow: ["existing"],
@@ -37,7 +37,7 @@ describe("WeChat server setup", () => {
     expect(result.config.plugins?.allow).toBeUndefined();
   });
 
-  it("adds explicit service-agent grants while preserving existing phone settings and grants", () => {
+  it("preserves existing device settings without writing agent grants", () => {
     const previous: OpenClawConfig = {
       plugins: {
         entries: {
@@ -50,28 +50,9 @@ describe("WeChat server setup", () => {
       tools: { alsoAllow: ["group:plugins"] },
     };
     const original = structuredClone(previous);
-    const result = planWeChatSetup(previous, { allowAgents: ["rabbitmq-*"] });
-    expect(result.status).toBe("updated");
-    expect(result.config.plugins?.entries?.["phone-reader"]?.config).toEqual({
-      serial: "phone",
-      wechatUiAllowedAgents: ["service-a", "rabbitmq-*"],
-    });
-    expect(result.config.tools).toEqual(previous.tools);
+    const result = planWeChatSetup(previous);
+    expect(result.config).toEqual(original);
     expect(previous).toEqual(original);
-    expect(planWeChatSetup(result.config, { allowAgents: ["rabbitmq-*"] }).status).toBe(
-      "unchanged",
-    );
-    expect(planWeChatSetup(previous).config.plugins?.entries?.["phone-reader"]?.config).toEqual(
-      previous.plugins?.entries?.["phone-reader"]?.config,
-    );
-  });
-
-  it("does not grant service agents when WeChat is explicitly denied", () => {
-    const previous: OpenClawConfig = { tools: { deny: ["wechat_ui"] } };
-    expect(planWeChatSetup(previous, { allowAgents: ["rabbitmq-*"] })).toEqual({
-      status: "blocked",
-      config: previous,
-    });
   });
 
   it("does not turn empty lists into restrictive policies", () => {

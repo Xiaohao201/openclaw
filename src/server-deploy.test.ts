@@ -117,7 +117,7 @@ describe.skipIf(process.platform !== "win32")("deploy-server.cmd", () => {
       "node extensions\\leading-v2\\check-runtime.mjs extensions\\leading-v2",
       "node extensions\\leading-v2\\check-runtime.mjs dist\\extensions\\leading-v2",
       "node extensions\\leading-v2\\check-runtime.mjs dist-runtime\\extensions\\leading-v2",
-      'exec tsx extensions/phone-reader/configure-wechat.ts --allow-agent "rabbitmq-*"',
+      "exec tsx extensions/phone-reader/configure-wechat.ts",
       "openclaw gateway restart",
     ]);
   });
@@ -133,7 +133,7 @@ describe.skipIf(process.platform !== "win32")("deploy-server.cmd", () => {
     const result = runDeploy(sandbox, "setup");
     expect(result.status, result.stderr).toBe(26);
     expect((await readCommands(sandbox)).at(-1)).toBe(
-      'exec tsx extensions/phone-reader/configure-wechat.ts --allow-agent "rabbitmq-*"',
+      "exec tsx extensions/phone-reader/configure-wechat.ts",
     );
   });
 

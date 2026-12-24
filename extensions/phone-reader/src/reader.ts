@@ -291,7 +291,7 @@ export function weChatWindow(dump: string) {
 function weChatOpenRequired() {
   return new PhoneError(
     "wechat_open_required",
-    "No new WeChat Channels window was confirmed. The link may require WeChat's internal browser. If the original link is already visible in WeChat, the owner can use wechat_ui snapshot then open_link with that exact URL and screenId. Otherwise ask the user to open it in WeChat. Never send it or substitute an old preview.",
+    "No new WeChat Channels window was confirmed. The link may require WeChat's internal browser. If the original link is already visible in WeChat, use wechat_ui snapshot if available then open_link with that exact URL and screenId. Otherwise ask the user to open it in WeChat. Never send it or substitute an old preview.",
   );
 }
 

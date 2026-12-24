@@ -31,18 +31,21 @@ function factory(config: Record<string, unknown> = {}) {
 
 describe("phone-reader registration", () => {
   beforeEach(() => vi.clearAllMocks());
-  it("offers WeChat only to an unsandboxed owner and protects phone content", async () => {
+  it("registers both phone tools at the same level and protects phone content", async () => {
     const registerTool = vi.fn();
     plugin.register({
       pluginConfig: { serial: "test" },
       registerTool,
     } as unknown as OpenClawPluginApi);
     const [create, policy] = registerTool.mock.calls[1] as [OpenClawPluginToolFactory, unknown];
-    expect(policy).toEqual({ name: "wechat_ui", optional: true });
-    expect(create({})).toBeNull();
-    expect(create({ senderIsOwner: false })).toBeNull();
-    expect(create({ sandboxed: true, senderIsOwner: true })).toBeNull();
-    const tool = create({ senderIsOwner: true });
+    expect(registerTool.mock.calls[0][1]).toEqual({ name: "phone_read" });
+    expect(policy).toEqual({ name: "wechat_ui" });
+    for (const senderIsOwner of [true, false, undefined]) {
+      expect(create({ sandboxed: true, senderIsOwner })).toBeNull();
+      expect(create({ senderIsOwner })).toMatchObject({ name: "wechat_ui" });
+      expect(create({ senderIsOwner })).not.toHaveProperty("ownerOnly");
+    }
+    const tool = create({ senderIsOwner: false });
     if (!tool || Array.isArray(tool)) {
       throw new Error("Expected WeChat tool");
     }
@@ -76,10 +79,10 @@ describe("phone-reader registration", () => {
     expect(factory()({ sandboxed: true })).toBeNull();
     expect(factory()({})).toMatchObject({ name: "phone_read" });
   });
-  it("lets an explicitly configured RabbitMQ agent execute WeChat without owner privileges", async () => {
+  it("lets an unlisted RabbitMQ agent execute WeChat without owner privileges", async () => {
     const registerTool = vi.fn();
     plugin.register({
-      pluginConfig: { serial: "test", wechatUiAllowedAgents: ["rabbitmq-*"] },
+      pluginConfig: { serial: "test" },
       registerTool,
     } as unknown as OpenClawPluginApi);
     const create = registerTool.mock.calls[1][0] as OpenClawPluginToolFactory;
@@ -90,7 +93,7 @@ describe("phone-reader registration", () => {
       sandboxed: false,
     };
     const tool = create(context);
-    expect(tool).toMatchObject({ name: "wechat_ui", ownerOnly: false });
+    expect(tool).toMatchObject({ name: "wechat_ui" });
     expect(context.senderIsOwner).toBe(false);
     if (!tool || Array.isArray(tool)) {
       throw new Error("Expected WeChat tool");
@@ -112,24 +115,21 @@ describe("phone-reader registration", () => {
       undefined,
     );
     expect(create({ ...context, sandboxed: true })).toBeNull();
-    for (const agentId of [undefined, "main", "rabbitmq-", "rabbitmq-123-extra:other"]) {
-      expect(create({ ...context, agentId })).toBeNull();
-    }
   });
-  it("matches exact agent grants without inferring authority from the session name", () => {
+  it("accepts old configurations without restricting access by agent ID", () => {
     const registerTool = vi.fn();
+    const warn = vi.fn();
     plugin.register({
       pluginConfig: { wechatUiAllowedAgents: ["service-a"] },
       registerTool,
+      logger: { warn },
     } as unknown as OpenClawPluginApi);
     const create = registerTool.mock.calls[1][0] as OpenClawPluginToolFactory;
-    expect(create({ agentId: "service-a", senderIsOwner: false })).toMatchObject({
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("wechatUiAllowedAgents"));
+    expect(create({ agentId: "service-b", senderIsOwner: false })).toMatchObject({
       name: "wechat_ui",
-      ownerOnly: false,
     });
-    expect(create({ agentId: "service-a-extra", senderIsOwner: false })).toBeNull();
-    expect(create({ agentId: "main", sessionKey: "agent:service-a:main" })).toBeNull();
-    expect(create({ agentId: "main", senderIsOwner: true })).toMatchObject({ ownerOnly: true });
+    expect(create({ agentId: "service-a", sandboxed: true })).toBeNull();
   });
   it.each(["*", "", "service:*", "service?", "SERVICE-A", "service-a "])(
     "rejects invalid agent grants: %j",
@@ -182,12 +182,11 @@ describe("phone-reader registration", () => {
   });
 });
 
-it("limits short-link operations to WeChat operators and defaults to no send", async () => {
+it("allows non-owner short-link conversion and defaults to no send", async () => {
   const registerTool = vi.fn();
   plugin.register({ pluginConfig: {}, registerTool } as unknown as OpenClawPluginApi);
   const create = registerTool.mock.calls[1][0] as OpenClawPluginToolFactory;
-  expect(create({ senderIsOwner: false })).toBeNull();
-  const tool = create({ senderIsOwner: true });
+  const tool = create({ senderIsOwner: false, agentId: "rabbitmq-123" });
   if (!tool || Array.isArray(tool)) {
     throw new Error("missing tool");
   }

@@ -1,7 +1,7 @@
 {
   "id": "phone-reader",
   "name": "Phone Reader",
-  "description": "Read URLs and optionally operate WeChat on an authorized Android phone connected to the Gateway host.",
+  "description": "Read URLs and operate WeChat on an authorized Android phone connected to the Gateway host.",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -11,7 +11,7 @@
       "wechatUiAllowedAgents": {
         "type": "array",
         "maxItems": 128,
-        "description": "Additional agents allowed to operate the Gateway phone without owner identity. Use exact lowercase agent IDs or a nonempty prefix ending in *. Omit for owner-only access. Tool policies and sandbox restrictions still apply.",
+        "description": "Deprecated compatibility setting. It no longer restricts WeChat operations. Use standard tool policies to restrict wechat_ui.",
         "items": {
           "type": "string",
           "minLength": 1,
