@@ -38,7 +38,13 @@ export async function captureScreenshot(
   bounds?: Bounds,
   signal?: AbortSignal,
 ) {
-  const buffer = await new Promise<Buffer>((resolve, reject) => {
+  const buffer = await readScreenshotBuffer(adbPath, serial, signal);
+  const { image, hash } = await prepareScreenshot(buffer, bounds);
+  const saved = await saveMediaBuffer(image, "image/png", "browser", 16_000_000);
+  return { path: saved.path, hash };
+}
+export function readScreenshotBuffer(adbPath: string, serial: string, signal?: AbortSignal) {
+  return new Promise<Buffer>((resolve, reject) => {
     // exec-out preserves PNG bytes on Windows and does not allocate a remote file.
     execFile(
       adbPath,
@@ -53,7 +59,4 @@ export async function captureScreenshot(
       },
     );
   });
-  const { image, hash } = await prepareScreenshot(buffer, bounds);
-  const saved = await saveMediaBuffer(image, "image/png", "browser", 16_000_000);
-  return { path: saved.path, hash };
 }
