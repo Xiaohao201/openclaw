@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn(), end: vi.fn() }));
 vi.mock("mysql2/promise", () => ({ default: { createPool: () => mocks } }));
-const { closePool, updateSkill } = await import("./skills-mysql.js");
+const { closePool, createSkill, deleteSkill, updateSkill } = await import("./skills-mysql.js");
 const row = {
   id: 312,
   user_id: 126,
@@ -29,7 +29,30 @@ it.each([
   expect(mocks.execute).toHaveBeenCalledTimes(1);
 });
 
-it("allows a Chinese title change while preserving the fixed slug", async () => {
+it.each([
+  [row, { description: "edit" }],
+  [{ ...row, category: "public" }, { category: "private" }],
+  [{ ...row, category: null, slug: "ai-public-opinion-brief" }, { description: "edit" }],
+  [{ ...row, category: null }, { category: "Builtin" }],
+] as const)(
+  "checks legacy chat access against stored and proposed identity",
+  async (existing, patch) => {
+    mocks.execute.mockResolvedValueOnce([[existing]]);
+    await expect(updateSkill(312, patch, 126)).rejects.toThrow(/read-only/);
+    expect(mocks.execute).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("prevents public creation and deletion outside the website", async () => {
+  await expect(createSkill({ name: "new", category: "builtin" }, 126)).rejects.toThrow(/read-only/);
+  expect(mocks.execute).not.toHaveBeenCalled();
+  mocks.execute.mockResolvedValueOnce([[row]]);
+  await expect(deleteSkill(312, 126)).rejects.toThrow(/read-only/);
+  expect(mocks.execute).toHaveBeenCalledTimes(1);
+});
+
+it("allows a private Chinese title change while preserving the fixed slug", async () => {
+  const row = { id: 312, user_id: 126, slug: "stable-skill", category: null };
   const content = '---\nname: stable-skill\ntitle: "新中文名称"\n---\nbody';
   mocks.execute
     .mockResolvedValueOnce([[row]])
@@ -38,6 +61,7 @@ it("allows a Chinese title change while preserving the fixed slug", async () => 
   expect((await updateSkill(312, { content }, 126))?.content).toBe(content);
   const [sql, values] = mocks.execute.mock.calls[1];
   expect(sql).toContain("SET name");
+  expect(sql).toContain("slug = COALESCE(slug, ?)");
   expect(values).toContain("新中文名称");
   expect(values).toContain("stable-skill");
 });

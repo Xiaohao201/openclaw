@@ -84,6 +84,32 @@ export const PUBLIC_SKILL_NAMES = [
 
 const rowSlug = (row: SkillRow): string => row.slug ?? row.name;
 const publicSkillNames = new Set<string>(PUBLIC_SKILL_NAMES);
+export const PUBLIC_SKILL_READ_ONLY =
+  "Public skills are read-only in chat, including their scripts and attachments. Only website administrators can edit and publish them on the website.";
+
+// Legacy storage uses a shared owner and reserved categories. Protect old public
+// rows as well, without making those retired rows visible to more users.
+export function isLegacySharedSkill(
+  userId: number,
+  slug: string,
+  category?: string | null,
+): boolean {
+  return (
+    userId === PUBLIC_SKILL_OWNER_ID &&
+    (publicSkillNames.has(slug.toLowerCase()) ||
+      /^(builtin|public)$/iu.test(category?.trim() ?? ""))
+  );
+}
+
+export function canEditSkillInChat(row: SkillRow, userId: number): boolean {
+  if (String(row.user_id) !== String(userId)) {
+    return false;
+  }
+  return unifiedSkillsEnabled()
+    ? row.scope === "personal"
+    : row.scope !== "public" && !isLegacySharedSkill(userId, rowSlug(row), row.category);
+}
+
 const isPublicSkillRow = (row: SkillRow): boolean =>
   unifiedSkillsEnabled()
     ? row.scope === "public"
@@ -516,6 +542,9 @@ export async function createSkill(
   }
   const now = new Date();
   const slug = resolveStorageSkillSlug(data.name, data.content ?? "", data.slug);
+  if (isLegacySharedSkill(userId, slug, data.category)) {
+    throw new Error(PUBLIC_SKILL_READ_ONLY);
+  }
   const content = withStorageSkillIdentity(data.content ?? "", slug, data.name);
   // `references` is NOT NULL with no default, so it must be supplied or the
   // INSERT fails under strict mode with "Field 'references' doesn't have a
@@ -586,13 +615,8 @@ export async function updateSkill(
   if (data.slug !== undefined && data.slug !== slug) {
     throw new Error("Skill slug is fixed after creation");
   }
-  if (isPublicSkillRow(existing)) {
-    if (data.category !== undefined && data.category !== existing.category) {
-      throw new Error("Built-in skill category cannot be changed through the generic update API");
-    }
-    if (data.content !== undefined && parseFrontmatterBlock(data.content).name !== slug) {
-      throw new Error("Built-in skill frontmatter name must match its fixed identifier");
-    }
+  if (!canEditSkillInChat(existing, userId) || isLegacySharedSkill(userId, slug, data.category)) {
+    throw new Error(PUBLIC_SKILL_READ_ONLY);
   }
   if (data.name !== undefined || data.content !== undefined) {
     const name =
@@ -611,6 +635,10 @@ export async function updateSkill(
   if (data.name !== undefined) {
     sets.push("name = ?");
     values.push(data.name);
+    // Old rows without a slug use the title as their identifier. Keep the
+    // original identifier so a title edit cannot claim a reserved public slug.
+    sets.push("slug = COALESCE(slug, ?)");
+    values.push(slug);
   }
   if (data.description !== undefined) {
     sets.push("description = ?");
@@ -678,9 +706,16 @@ export async function updateSkill(
 export async function deleteSkill(id: number, userId: number): Promise<boolean> {
   assertLegacySkillWriter();
   const p = getPool();
+  const existing = await getSkillById(id, userId);
+  if (!existing) {
+    return false;
+  }
+  if (!canEditSkillInChat(existing, userId)) {
+    throw new Error(PUBLIC_SKILL_READ_ONLY);
+  }
   const [result] = await p.execute<mysql.ResultSetHeader>(
-    "DELETE FROM skills WHERE id = ? AND user_id = ?",
-    [id, userId],
+    "DELETE FROM skills WHERE id = ? AND user_id = ? AND COALESCE(slug, name) = ? AND category <=> ?",
+    [id, userId, rowSlug(existing), existing.category],
   );
   if (result.affectedRows > 0) {
     invalidateSkillsMaterializeCache();

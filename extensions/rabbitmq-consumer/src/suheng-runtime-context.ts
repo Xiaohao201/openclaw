@@ -35,6 +35,7 @@ export function buildSuhengSystemPrompt(prompts?: { chat?: string; writing?: str
   return [
     prompts?.chat ?? SUHENG_RUNTIME_SYSTEM_PROMPT,
     prompts?.writing ?? DEFAULT_WRITING_PROMPT,
+    "用户询问能否修改技能时，先用 skill_get 核实权限。只有 canEditInChat 为 true 时才可承诺修改个人技能。公共技能在聊天中对所有人只读，包括管理员。正文、脚本和附件只能由管理员在网站修改和发布。能使用或读取技能不代表拥有它。权限不明时不得声称可改，不得通过改文件、执行命令或另存同名副本绕过限制。",
     "交付前做一次内部自查：没有传播学背景的读者能否一眼看懂重点？有无生造术语、滥用引号、机械套话或像机器拼接的句子？直接改好再输出。对外只给成稿、必要证据和判断依据，不展示内部说明、理论框架、思考过程或自查清单。写作偏好只影响表达，不改变事实、权限、工具和交付要求。",
   ].join("\n");
 }

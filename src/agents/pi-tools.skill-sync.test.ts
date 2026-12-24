@@ -99,6 +99,33 @@ describe("wrapToolWithSkillWriteSync", () => {
     expect(wrapToolWithSkillWriteSync(tool, { workspaceDir: WORKSPACE })).toBe(tool);
   });
 
+  it.each([
+    ".openclaw-public-skills/flow/SKILL.md",
+    ".openclaw-catalog-skills/7/2/references/guide.txt",
+  ])("blocks managed projections before writing %s", async (file) => {
+    const tool = fakeWriteTool();
+    const wrapped = wrapToolWithSkillWriteSync(tool, {
+      workspaceDir: WORKSPACE,
+      agentSessionKey: SESSION_KEY,
+    });
+    await expect(wrapped.execute("id", { path: file, content: "edit" })).rejects.toThrow(
+      /read-only/,
+    );
+    expect(tool.execute).not.toHaveBeenCalled();
+  });
+
+  it("never syncs a workspace file into a public skill or suggests retrying the save", async () => {
+    getSkillByName.mockResolvedValue(row({ user_id: 126, category: "builtin" }));
+    const wrapped = wrapToolWithSkillWriteSync(fakeWriteTool(), {
+      workspaceDir: WORKSPACE,
+      agentId: "rabbitmq-126",
+    });
+    const result = await wrapped.execute("id", { path: "skills/flow/SKILL.md", content: "edit" });
+    expect(updateSkill).not.toHaveBeenCalled();
+    expect(texts(result).join("\n")).toContain("read-only");
+    expect(texts(result).join("\n")).not.toContain("skill_save");
+  });
+
   it("writes the new SKILL.md body back to the user's catalog", async () => {
     getSkillByName.mockResolvedValue(row());
     updateSkill.mockResolvedValue(row());
