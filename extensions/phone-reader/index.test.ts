@@ -4,9 +4,11 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
+import { channelsShare } from "./src/channels-share.js";
 import { PhoneError, readPhone } from "./src/reader.js";
 import { operateWeChat } from "./src/wechat.js";
 
+vi.mock("./src/channels-share.js", () => ({ channelsShare: vi.fn() }));
 vi.mock("./src/wechat.js", () => ({ operateWeChat: vi.fn() }));
 
 vi.mock("./src/reader.js", () => ({
@@ -178,4 +180,31 @@ describe("phone-reader registration", () => {
       tool.execute("test", { url: "https://example.com", adbPath: "untrusted" }),
     ).rejects.toThrow();
   });
+});
+
+it("limits short-link operations to WeChat operators and defaults to no send", async () => {
+  const registerTool = vi.fn();
+  plugin.register({ pluginConfig: {}, registerTool } as unknown as OpenClawPluginApi);
+  const create = registerTool.mock.calls[1][0] as OpenClawPluginToolFactory;
+  expect(create({ senderIsOwner: false })).toBeNull();
+  const tool = create({ senderIsOwner: true });
+  if (!tool || Array.isArray(tool)) {
+    throw new Error("missing tool");
+  }
+  const url = "https://channels.weixin.qq.com/example";
+  vi.mocked(channelsShare).mockResolvedValue({
+    ok: true,
+    share_url: "https://weixin.qq.com/sph/test",
+    sent: false,
+    source: "wechat_copy_link",
+    identityVerified: false,
+  });
+  const result = await tool.execute("test", { action: "channels_short_link", url });
+  expect(result.details).toMatchObject({ share_url: "https://weixin.qq.com/sph/test" });
+  expect(channelsShare).toHaveBeenCalledWith(url, false, {}, undefined);
+  await tool.execute("test", { action: "channels_short_link", url, sendToFileHelper: true });
+  expect(channelsShare).toHaveBeenLastCalledWith(url, true, {}, undefined);
+  await expect(
+    tool.execute("test", { action: "channels_short_link", url, recipient: "anything" }),
+  ).rejects.toThrow();
 });
