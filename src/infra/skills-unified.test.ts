@@ -145,9 +145,15 @@ describe("unified skill snapshots", () => {
     [{ masterIds: [10], slaveIds: [] }, true],
     [{ masterIds: [], slaveIds: [12] }, true],
     [{ masterIds: [], slaveIds: [], groupIds: [7] }, true],
+    [{ masterIds: [], slaveIds: [], accountIds: [420] }, true],
+    [{ masterIds: [], slaveIds: [], accountIds: [] }, true],
+    [{ masterIds: [], slaveIds: [], groupIds: [7], accountIds: [99] }, true],
+    [{ masterIds: [], slaveIds: [], accountIds: [42] }, false],
+    [{ masterIds: [], slaveIds: [], accountIds: ["420"] }, false],
     [{ masterIds: [99], slaveIds: [], groupIds: [] }, false],
     [{ masterIds: "all", slaveIds: [] }, false],
   ])("enforces current public visibility %j", async (visibility, allowed) => {
+    vi.stubEnv("SKILL_ADMIN_ACCOUNT_IDS", "");
     const { db } = database([
       row(11, { scope: "public", user_id: 900, card_visibility: JSON.stringify(visibility) }),
     ]);
@@ -161,7 +167,7 @@ describe("unified skill snapshots", () => {
       row(12, {
         scope: "public",
         user_id: 99,
-        card_visibility: JSON.stringify({ masterIds: [99], slaveIds: [] }),
+        card_visibility: JSON.stringify({ masterIds: [99], slaveIds: [], accountIds: [99] }),
       }),
     ]);
     expect((await fetchUnifiedSkills(db, "42")).map((r) => r.id)).toEqual([12]);

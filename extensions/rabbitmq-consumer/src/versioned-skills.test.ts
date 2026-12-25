@@ -120,10 +120,45 @@ it("does not grant administrators access to somebody else's personal skill", asy
   const f = fixture({ user_id: "43" }, "126");
   await expect(resolveVersionedSkills(f.pool, "42", [f.ref])).rejects.toThrow("SKILL_UNAVAILABLE");
 });
+it("matches the mapped account when a public skill restricts access by account", async () => {
+  vi.stubEnv("SKILL_ADMIN_ACCOUNT_IDS", "");
+  const card_visibility = JSON.stringify({ masterIds: [], slaveIds: [], accountIds: [420, 421] });
+  const skill = { scope: "public", user_id: "900", card_visibility };
+  const allowed = fixture(skill, "420");
+  expect(await resolveVersionedSkills(allowed.pool, "42", [allowed.ref])).toHaveLength(1);
+  for (const denied of [
+    fixture(skill, "42"),
+    fixture(skill, null),
+    fixture({ ...skill, is_enable: 0 }, "420"),
+    fixture({ ...skill, archived_at: new Date() }, "420"),
+  ]) {
+    await expect(resolveVersionedSkills(denied.pool, "420", [denied.ref])).rejects.toThrow(
+      "SKILL_UNAVAILABLE",
+    );
+  }
+});
+
+it("validates account visibility before applying the administrator override", async () => {
+  vi.stubEnv("SKILL_ADMIN_ACCOUNT_IDS", "420");
+  const visibility = { masterIds: [], slaveIds: [], accountIds: [421] };
+  const admin = fixture({ scope: "public", card_visibility: visibility }, "420");
+  expect(await resolveVersionedSkills(admin.pool, "42", [admin.ref])).toHaveLength(1);
+  const invalid = fixture(
+    { scope: "public", card_visibility: { ...visibility, accountIds: ["420"] } },
+    "420",
+  );
+  await expect(resolveVersionedSkills(invalid.pool, "42", [invalid.ref])).rejects.toThrow(
+    "SKILL_UNAVAILABLE",
+  );
+});
+
 it("rechecks public grants and refuses absent principals or malformed visibility", async () => {
+  vi.stubEnv("SKILL_ADMIN_ACCOUNT_IDS", "126");
   for (const visibility of [
     { masterIds: [100], slaveIds: [] },
     { masterIds: [], slaveIds: [], groupIds: [300] },
+    { masterIds: [100], slaveIds: [], accountIds: [999] },
+    { masterIds: [], slaveIds: [], accountIds: [] },
   ]) {
     const f = fixture({ scope: "public", card_visibility: visibility });
     expect(await resolveVersionedSkills(f.pool, "42", [f.ref])).toHaveLength(1);

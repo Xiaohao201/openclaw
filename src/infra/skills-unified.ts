@@ -111,6 +111,7 @@ const visibilitySchema = z
     masterIds: identifiers,
     slaveIds: identifiers,
     groupIds: identifiers.optional(),
+    accountIds: identifiers.optional(),
   })
   .strict();
 type Visibility = z.infer<typeof visibilitySchema>;
@@ -179,7 +180,11 @@ function visiblePublic(value: unknown, principal: Principal | null): boolean {
     return true;
   }
   return (
-    (!visibility.masterIds.length && !visibility.slaveIds.length && !visibility.groupIds?.length) ||
+    (!visibility.masterIds.length &&
+      !visibility.slaveIds.length &&
+      !visibility.groupIds?.length &&
+      !visibility.accountIds?.length) ||
+    !!visibility.accountIds?.some((id) => String(id) === principal.accountId) ||
     visibility.masterIds.some((id) => principal.masters.has(id)) ||
     visibility.slaveIds.some((id) => principal.slaves.has(id)) ||
     !!visibility.groupIds?.some((id) => principal.groups.has(id))
