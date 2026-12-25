@@ -40,6 +40,50 @@ async function tempState() {
   return dir;
 }
 const timeout = Object.assign(new Error("private-host"), { code: "PROTOCOL_SEQUENCE_TIMEOUT" });
+it("shares a durable receipt across duplicate controls without merging different turns", async () => {
+  const { service, history } = fixture();
+  let finish!: () => void;
+  history.writeCancellation.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  try {
+    const first = service.observed(turn);
+    const duplicate = service.observed({ ...turn });
+    expect(duplicate).toBe(first);
+    expect(history.writeCancellation).toHaveBeenCalledOnce();
+    finish();
+    await Promise.all([first, duplicate]);
+    for (let i = 0; i < 100; i++) {
+      await service.observed(turn);
+    }
+    expect(history.writeCancellation).toHaveBeenCalledOnce();
+    await service.observed({ ...turn, sessionId: "other" });
+    await service.observed({ ...turn, userId: "other" });
+    await service.observed({ ...turn, historyId: 43 });
+    await service.forTurn(turn).save({ cancellationStatus: "cancelled" }, "run");
+    expect(history.writeCancellation).toHaveBeenCalledTimes(5);
+  } finally {
+    finish();
+    service.stop();
+  }
+});
+
+it("evicts old receipt identities without blocking a fresh cancellation", async () => {
+  const { service, history } = fixture();
+  try {
+    for (let historyId = 1; historyId <= 1025; historyId++) {
+      await service.observed({ ...turn, historyId });
+    }
+    await service.observed({ ...turn, historyId: 1025 });
+    await service.observed({ ...turn, historyId: 1 });
+    expect(history.writeCancellation).toHaveBeenCalledTimes(1026);
+  } finally {
+    service.stop();
+  }
+});
+
 it("caps receipt writes at five and replays only cancellation metadata after restart", async () => {
   const dir = await tempState();
   vi.useFakeTimers();
@@ -51,6 +95,7 @@ it("caps receipt writes at five and replays only cancellation metadata after res
     await vi.advanceTimersByTimeAsync(15_000);
     expect(history.writeCancellation).toHaveBeenCalledTimes(5);
     await pending;
+    await service.observed(turn);
     await vi.advanceTimersByTimeAsync(600_000);
     expect(history.writeCancellation).toHaveBeenCalledTimes(5);
     const messages = JSON.stringify([logger.warn.mock.calls, logger.error.mock.calls]);
