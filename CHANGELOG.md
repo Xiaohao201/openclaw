@@ -132,6 +132,7 @@ Docs: https://docs.openclaw.ai
 - Gateway: refresh Dashboard sessions incrementally, reuse unchanged stores and skill files, and defer memory initialization for disk-only agents until first use. Run risk judgments in the subagent queue, warn on event-loop stalls, and keep tool inventories at debug level.
 - RabbitMQ: cap cancellation persistence at five database attempts, report the failing operation and attempt count, and queue failed updates locally for recovery without replaying chat prompts.
 - Skills: honor account-based visibility for public skills in both the catalog and queued chats, so authorized users can load published skills restricted by account.
+- RabbitMQ: share cancellation receipt writes across duplicate deliveries while keeping active stop requests immediate. Report consecutive live cancellation check failures separately.
 
 ## 2026.4.15
 

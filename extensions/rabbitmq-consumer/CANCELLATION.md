@@ -33,6 +33,13 @@ The startup scan uses the same budget per page. Legacy identity reads use
 the history reader's own four-attempt limit. These operations never reissue
 the prompt. Regular cancellation polling remains active for live turns.
 
+Duplicate controls for the same history ID, user, and session share one
+in-flight receipt write. Each consumer remembers the latest 1,024 durable
+receipts. This cache only skips redundant writes. An active turn still receives
+the stop signal immediately. Terminal status writes remain independent.
+The `consecutiveFailures` counter refers to the shared live-turn database
+poll and resets after a successful check.
+
 After the fifth failure, the consumer saves the cancellation metadata under
 `rabbitmq-cancellations/<owner>/` in the Gateway state directory before
 acknowledging the delivery. Keep that directory on persistent storage.

@@ -1,5 +1,5 @@
 import type { PluginLogger } from "../api.js";
-import { describeHistoryDbError } from "./history-db-retry.js";
+import { historyDbErrorCode } from "./history-db-retry.js";
 import type { ChatCancelMessage } from "./types.js";
 
 type Watch = {
@@ -81,7 +81,7 @@ export function createCancellationPoller(opts: {
       const delay = Math.min(30_000, interval * 2 ** Math.min(failures - 1, 5));
       retryAt = Date.now() + delay;
       opts.logger.warn(
-        `[RABBITMQ_CONSUMER] Cancellation DB unavailable affectedTasks=${batch.length} elapsedMs=${Date.now() - started} retryMs=${delay} ${describeHistoryDbError(error)}`,
+        `[RABBITMQ_CONSUMER] Cancellation DB unavailable operation=checkCancellations affectedTasks=${batch.length} elapsedMs=${Date.now() - started} retryMs=${delay} code=${historyDbErrorCode(error)} consecutiveFailures=${failures}`,
       );
     } finally {
       polling = false;

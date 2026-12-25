@@ -9,6 +9,7 @@ import type { HistoryManager } from "./history-manager.js";
 import type { ChatCancelMessage, ChatTurnConfig } from "./types.js";
 
 const MAX_ATTEMPTS = 5;
+const MAX_RECENT_RECEIPTS = 1_024;
 type Options = {
   history: Pick<
     HistoryManager,
@@ -42,6 +43,8 @@ export function createCancellationService({
     .update(JSON.stringify([hostname(), stateDir, queue]))
     .digest("hex");
   const outbox = createCancellationOutbox({ stateDir, owner, history, logger, signal });
+  const writing = new Map<string, Promise<void>>();
+  const recorded = new Set<string>();
   const supervisor = createCancellationReconciler({
     logger,
     limit,
@@ -164,9 +167,37 @@ export function createCancellationService({
         return park(`legacy historyId=${historyId} ${describeHistoryDbError(error)}`);
       }
     },
-    observed: (turn: ChatCancelMessage) => {
+    // Only deduplicate the receipt. The consumer still signals every matching
+    // active turn and its terminal writes have their own persistence path.
+    observed: (turn: ChatCancelMessage): Promise<void> => {
+      if (signal.aborted) {
+        return Promise.reject(signal.reason);
+      }
+      const key = JSON.stringify([turn.historyId, turn.userId, turn.sessionId]);
+      const pending = writing.get(key);
+      if (pending) {
+        return pending;
+      }
+      if (recorded.has(key)) {
+        return Promise.resolve();
+      }
       const cancelObservedAt = new Date().toISOString();
-      return persist(turn, { cancelRequested: true, cancelObservedAt });
+      const receipt = persist(turn, { cancelRequested: true, cancelObservedAt })
+        .then(() => {
+          if (signal.aborted) {
+            return;
+          }
+          recorded.add(key);
+          if (recorded.size > MAX_RECENT_RECEIPTS) {
+            const oldest = recorded.values().next();
+            if (!oldest.done) {
+              recorded.delete(oldest.value);
+            }
+          }
+        })
+        .finally(() => writing.delete(key));
+      writing.set(key, receipt);
+      return receipt;
     },
     forTurn(turn: ChatCancelMessage): NonNullable<ChatTurnOptions["cancellation"]> {
       return {
@@ -188,6 +219,8 @@ export function createCancellationService({
     },
     stop() {
       shutdown.abort();
+      writing.clear();
+      recorded.clear();
       supervisor.stop();
     },
   };
