@@ -73,7 +73,12 @@ const snapshotSchema = z
   .strict();
 const ids = z.array(z.number().int().positive().safe()).max(200);
 const visibilitySchema = z
-  .object({ masterIds: ids, slaveIds: ids, groupIds: ids.optional() })
+  .object({
+    masterIds: ids,
+    slaveIds: ids,
+    groupIds: ids.optional(),
+    accountIds: ids.optional(),
+  })
   .strict();
 
 /** Fixed versions are instructions, not permission snapshots: check current grants every turn. */
@@ -90,7 +95,13 @@ export async function resolveVersionedSkills(
   const read = async (sql: string, values: Array<string | number> = []) =>
     (await cancellableRead(pool, sql, values, signal))[0];
   let principal:
-    | { admin: boolean; masters: Set<number>; slaves: Set<number>; groups: Set<number> }
+    | {
+        accountId: string;
+        admin: boolean;
+        masters: Set<number>;
+        slaves: Set<number>;
+        groups: Set<number>;
+      }
     | undefined;
   const canUsePublic = async (raw: unknown) => {
     let visibility: z.infer<typeof visibilitySchema>;
@@ -124,20 +135,25 @@ export async function resolveVersionedSkills(
         ? []
         : await read("SELECT DISTINCT groupId FROM legal_user_group WHERE uid=?", [accountId]);
       principal = {
+        accountId,
         admin,
         masters: new Set(grants.map((v) => Number(v.masterId))),
         slaves: new Set(grants.map((v) => Number(v.slaveId))),
         groups: new Set(groups.map((v) => Number(v.groupId))),
       };
     }
+    // Account grants refer to the verified mapping, which can differ from the chat user ID.
+    const { accountId, admin, masters, slaves, groups } = principal;
     return (
-      principal.admin ||
+      admin ||
       (!visibility.masterIds.length &&
         !visibility.slaveIds.length &&
-        !visibility.groupIds?.length) ||
-      visibility.masterIds.some((id) => principal!.masters.has(id)) ||
-      visibility.slaveIds.some((id) => principal!.slaves.has(id)) ||
-      !!visibility.groupIds?.some((id) => principal!.groups.has(id))
+        !visibility.groupIds?.length &&
+        !visibility.accountIds?.length) ||
+      !!visibility.accountIds?.some((id) => String(id) === accountId) ||
+      visibility.masterIds.some((id) => masters.has(id)) ||
+      visibility.slaveIds.some((id) => slaves.has(id)) ||
+      !!visibility.groupIds?.some((id) => groups.has(id))
     );
   };
   const selected: ResolvedSkill[] = [];
