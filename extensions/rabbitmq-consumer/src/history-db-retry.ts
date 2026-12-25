@@ -43,6 +43,10 @@ function errorFields(error: unknown, depth = 0): { code: string; transient: bool
   };
 }
 
+export function historyDbErrorCode(error: unknown): string {
+  return errorFields(error).code;
+}
+
 export class HistoryDbOperationError extends Error {
   constructor(
     readonly operation: HistoryDbOperation,
@@ -66,7 +70,7 @@ export function describeHistoryDbError(error: unknown): string {
     : diagnostics;
 }
 
-function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
+export function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer);

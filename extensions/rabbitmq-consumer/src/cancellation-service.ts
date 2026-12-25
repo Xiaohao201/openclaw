@@ -1,17 +1,22 @@
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
-import { setTimeout as delay } from "node:timers/promises";
 import type { PluginLogger, PluginRuntime } from "../api.js";
+import { createCancellationOutbox } from "./cancellation-outbox.js";
 import { createCancellationReconciler } from "./cancellation-reconciler.js";
 import type { ChatTurnOptions } from "./chat-pipeline.js";
-import { describeHistoryDbError } from "./history-db-retry.js";
+import { describeHistoryDbError, historyDbErrorCode, waitForRetry } from "./history-db-retry.js";
 import type { HistoryManager } from "./history-manager.js";
 import type { ChatCancelMessage, ChatTurnConfig } from "./types.js";
 
+const MAX_ATTEMPTS = 5;
 type Options = {
   history: Pick<
     HistoryManager,
-    "claimChatRun" | "writeCancellation" | "pendingCancellations" | "getRecord"
+    | "claimChatRun"
+    | "writeCancellation"
+    | "pendingCancellations"
+    | "getRecord"
+    | "checkCancellations"
   >;
   runtime: Pick<PluginRuntime["subagent"], "waitForRun">;
   logger: PluginLogger;
@@ -36,12 +41,13 @@ export function createCancellationService({
   const owner = createHash("sha256")
     .update(JSON.stringify([hostname(), stateDir, queue]))
     .digest("hex");
+  const outbox = createCancellationOutbox({ stateDir, owner, history, logger, signal });
   const supervisor = createCancellationReconciler({
     logger,
     limit,
     wait: (runId, timeoutMs) => runtime.waitForRun({ runId, timeoutMs }),
     confirm: (task) =>
-      history.writeCancellation(
+      persist(
         task,
         {
           cancellationStatus: "cancelled",
@@ -51,7 +57,7 @@ export function createCancellationService({
         task.runId,
       ),
     escalate: (task) =>
-      history.writeCancellation(
+      persist(
         task,
         {
           cancellationStatus: "cancel_timeout",
@@ -63,31 +69,63 @@ export function createCancellationService({
     reviewMs: config.reviewMs,
   });
 
-  // A failed write cannot be converted into a successful delivery. Keep the
-  // original unacknowledged during an outage, without replaying the prompt.
-  async function durable<T>(write: () => Promise<T>): Promise<T> {
-    let failures = 0;
-    while (true) {
+  async function bounded<T>(context: string, operation: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
       signal.throwIfAborted();
+      const started = Date.now();
       try {
-        return await write();
+        return await operation();
       } catch (error) {
         signal.throwIfAborted();
-        const retryMs = Math.min(30_000, 1000 * 2 ** Math.min(failures++, 5));
-        if (failures === 1 || failures % 10 === 0) {
-          logger.warn(
-            `[RABBITMQ_CONSUMER] Cancellation persistence unavailable retryMs=${retryMs} ${describeHistoryDbError(error)}`,
-          );
+        const detail = `[RABBITMQ_CONSUMER] Cancellation persistence unavailable ${context} attempt=${attempt}/${MAX_ATTEMPTS} elapsedMs=${Date.now() - started} code=${historyDbErrorCode(error)}`;
+        if (attempt >= MAX_ATTEMPTS) {
+          logger.error(`${detail} retryMs=none`);
+          throw error;
         }
-        await delay(retryMs, undefined, { signal, ref: false });
+        const retryMs = 1000 * 2 ** (attempt - 1);
+        logger.warn(`${detail} retryMs=${retryMs}`);
+        await waitForRetry(retryMs, signal);
       }
     }
   }
+
+  // Rejecting a delivery would nack without requeue. Leave it with the broker
+  // until shutdown if there is no safe place to store its cancellation.
+  function park(context: string): Promise<never> {
+    signal.throwIfAborted();
+    logger.error(`[RABBITMQ_CONSUMER] Delivery unacknowledged until restart ${context}`);
+    return new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  }
+
+  async function persist(turn: ChatCancelMessage, fields: Record<string, unknown>, runId?: string) {
+    const state = fields.cancelReviewAt ? "review" : (fields.cancellationStatus ?? "observed");
+    const context = `operation=writeCancellation historyId=${turn.historyId} state=${state}`;
+    // A classifier handoff can create the run ID needed by a later confirmation.
+    if (!outbox.matches(turn)) {
+      try {
+        await bounded(context, () => history.writeCancellation(turn, fields, runId));
+        return;
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+    try {
+      await outbox.enqueue(turn, fields, runId);
+    } catch (error) {
+      return park(`${context} storageCode=${historyDbErrorCode(error)}`);
+    }
+  }
   async function recover() {
+    await outbox.load();
+    await outbox.drain(true);
     let cursor = 0;
     for (;;) {
       signal.throwIfAborted();
-      const rows = await history.pendingCancellations(owner, cursor);
+      const rows = await bounded(`operation=pendingCancellations afterId=${cursor}`, () =>
+        history.pendingCancellations(owner, cursor),
+      );
       for (const row of rows) {
         supervisor.track(row);
       }
@@ -99,17 +137,36 @@ export function createCancellationService({
   }
   return {
     signal,
-    recover: () => durable(recover),
+    recover,
+    async checkCancellations(messages: ChatCancelMessage[]) {
+      await outbox.load();
+      // A concurrent replay may remove a local receipt while the SELECT is in flight.
+      const local = messages.filter(outbox.matches);
+      const cancelled = await history.checkCancellations(messages);
+      for (const turn of local) {
+        cancelled.add(turn.historyId);
+      }
+      void outbox.drain(false).catch(() => {
+        if (!signal.aborted) {
+          logger.error("[RABBITMQ_CONSUMER] Cancellation recovery interrupted");
+        }
+      });
+      return cancelled;
+    },
     run: supervisor.run,
     resolveLegacy: async (historyId: number) => {
-      const row = await durable(() => history.getRecord(historyId, undefined, true));
-      return row ? { historyId, userId: row.userId, sessionId: row.sessionId } : null;
+      signal.throwIfAborted();
+      try {
+        // getRecord already has a four-attempt budget. Never multiply it.
+        const row = await history.getRecord(historyId, { logger }, true);
+        return row ? { historyId, userId: row.userId, sessionId: row.sessionId } : null;
+      } catch (error) {
+        return park(`legacy historyId=${historyId} ${describeHistoryDbError(error)}`);
+      }
     },
     observed: (turn: ChatCancelMessage) => {
       const cancelObservedAt = new Date().toISOString();
-      return durable(() =>
-        history.writeCancellation(turn, { cancelRequested: true, cancelObservedAt }),
-      );
+      return persist(turn, { cancelRequested: true, cancelObservedAt });
     },
     forTurn(turn: ChatCancelMessage): NonNullable<ChatTurnOptions["cancellation"]> {
       return {
@@ -120,12 +177,11 @@ export function createCancellationService({
             runId === undefined && fields.cancellationStatus === "cancel_timeout"
               ? { ...fields, rabbitRunId: fields.cancelRunId, rabbitRunOwner: owner }
               : fields;
-          const write = () => history.writeCancellation(turn, patch, runId);
           // Intermediate states are advisory and must never delay an abort.
           return fields.cancellationStatus === "cancel_timeout" ||
             fields.cancellationStatus === "cancelled"
-            ? durable(write)
-            : write();
+            ? persist(turn, patch, runId)
+            : history.writeCancellation(turn, patch, runId);
         },
         track: (task, settled) => supervisor.track(task, settled),
       };

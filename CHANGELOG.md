@@ -130,6 +130,7 @@ Docs: https://docs.openclaw.ai
 - Phone Reader/RabbitMQ: allow configured business agents to operate WeChat without owner privileges, configure their tool access during Windows deployment, and resolve the Android launcher before opening WeChat.
 - RabbitMQ: bound cancellation retries, batch database checks, and recover unconfirmed cancellations after a Gateway restart without replaying prompts. Close the chat and control channels once during shutdown.
 - Gateway: refresh Dashboard sessions incrementally, reuse unchanged stores and skill files, and defer memory initialization for disk-only agents until first use. Run risk judgments in the subagent queue, warn on event-loop stalls, and keep tool inventories at debug level.
+- RabbitMQ: cap cancellation persistence at five database attempts, report the failing operation and attempt count, and queue failed updates locally for recovery without replaying chat prompts.
 
 ## 2026.4.15
 

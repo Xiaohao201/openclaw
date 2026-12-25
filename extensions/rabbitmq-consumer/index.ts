@@ -291,7 +291,7 @@ export default definePluginEntry({
         // inside one conversation stay strictly ordered.
         const messageConsumer = createMessageConsumer({
           logger: ctx.logger,
-          checkCancellations: (messages) => history.checkCancellations(messages),
+          checkCancellations: cancellations.checkCancellations,
           cancellationPollMs: pluginConfig.chat.cancellationPollMs,
           shutdown: cancellations.signal,
           resolveLegacy: cancellations.resolveLegacy,
