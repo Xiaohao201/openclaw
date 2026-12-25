@@ -27,8 +27,27 @@ external effects manually before submitting a new request.
 | `cancellationStatus=cancelled`       | The turn stopped before dispatch or the Gateway reported a terminal result after a stop request.        |
 | `cancelReviewAt`                     | Automatic checks ended without confirmation. Operator review is required.                               |
 
-The consumer retries failed receipt and handoff writes with backoff until the
-writer recovers or the service stops. These retries never reissue the prompt.
+Each cancellation receipt, terminal update, or review write gets at most five
+MySQL attempts, including the first. Waits are 1, 2, 4, and 8 seconds.
+The startup scan uses the same budget per page. Legacy identity reads use
+the history reader's own four-attempt limit. These operations never reissue
+the prompt. Regular cancellation polling remains active for live turns.
+
+After the fifth failure, the consumer saves the cancellation metadata under
+`rabbitmq-cancellations/<owner>/` in the Gateway state directory before
+acknowledging the delivery. Keep that directory on persistent storage.
+Only this Gateway can see a local cancellation until the writer accepts it.
+The consumer replays queued updates at startup and once after a successful
+writer poll. A failed replay marked `next=restart` stays on disk for the next
+restart. Check the writer and preserve the state directory when restarting.
+If the local save also fails or a legacy identity cannot be read, the delivery
+stays unacknowledged for broker redelivery when the channel closes.
+
+For `Cancellation persistence unavailable`, check `operation`, `historyId`
+or the recovery cursor `afterId`, `attempt`, `elapsedMs`, and `code`.
+Elapsed time includes queuing. Compare it with writer slow queries, lock
+waits, and Gateway event-loop delays in the same time window.
+
 An unconfirmed local run keeps its execution slot and credit reservation.
 On the same host, state directory, and queue, startup resumes pending checks
 without issuing more aborts. Prior-process records do not consume local slots.
