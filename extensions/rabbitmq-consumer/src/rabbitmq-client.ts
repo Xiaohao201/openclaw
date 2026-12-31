@@ -1,6 +1,7 @@
 import amqplib from "amqplib";
 import type { PluginLogger } from "../api.js";
 import { InvalidDelivery } from "../routing.js";
+import { subscribeStandby } from "./shard-preference.js";
 import type { RabbitMqConfig } from "./types.js";
 
 type MessageHandler = (msg: amqplib.ConsumeMessage, queue?: string) => Promise<void>;
@@ -164,7 +165,7 @@ export class RabbitMqClient {
     queue: string,
     handler: MessageHandler,
   ): Promise<void> {
-    await channel.consume(queue, async (msg) => {
+    const receive = async (msg: amqplib.ConsumeMessage | null) => {
       if (!msg) {
         // The broker can cancel a consumer without closing its channel.
         if (this.consuming) {
@@ -191,7 +192,11 @@ export class RabbitMqClient {
       }
 
       this.settleMessage(channel, msg, "ack");
-    });
+    };
+    if (this.config.singleActive && this.config.standby && queue === this.config.queue) {
+      return subscribeStandby(channel, queue, receive, this.logger);
+    }
+    await channel.consume(queue, receive);
   }
 
   private settleMessage(

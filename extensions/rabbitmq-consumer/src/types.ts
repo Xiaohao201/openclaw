@@ -15,6 +15,8 @@ export interface RabbitMqConfig {
    */
   prefetch: number;
   singleActive?: boolean;
+  /** In a two-worker pair, yield this shard to the peer once idle. */
+  standby?: boolean;
 }
 
 /** History database MySQL config */

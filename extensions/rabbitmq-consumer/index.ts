@@ -21,6 +21,7 @@ import { createMessageConsumer } from "./src/message-consumer.js";
 import { RabbitMqClient } from "./src/rabbitmq-client.js";
 import { ReportTaskPublisher } from "./src/report-task-publisher.js";
 import { ReportTemplateLookup } from "./src/report-template-lookup.js";
+import { primaryShards } from "./src/shard-preference.js";
 import { SkillLookup } from "./src/skill-lookup.js";
 import { TopicResolver } from "./src/topic-resolver.js";
 import type { RabbitMqPluginConfig, WriterDbConfig } from "./src/types.js";
@@ -262,6 +263,9 @@ export default definePluginEntry({
         const history = new HistoryManager(pluginConfig.historyDb, writerConfig);
         historyRef = history;
         const settings = clusterSettings(api.pluginConfig?.cluster);
+        const preferred = settings
+          ? primaryShards(process.env.OPENCLAW_PRIMARY_SHARDS, settings.shards)
+          : undefined;
         const cluster = settings
           ? await createCluster(
               settings,
@@ -398,6 +402,7 @@ export default definePluginEntry({
               ...base,
               queue: shardQueue(base.queue, settings.namespace, id),
               singleActive: true,
+              standby: preferred !== undefined && !preferred.has(id),
             }))
           : [base];
         clients = queues.map(

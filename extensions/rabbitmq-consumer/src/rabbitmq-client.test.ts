@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { routeTurn } from "../routing.js";
 import { createMessageConsumer } from "./message-consumer.js";
+import { primaryShards } from "./shard-preference.js";
 
 const { mockConnect } = vi.hoisted(() => ({ mockConnect: vi.fn() }));
 vi.mock("amqplib", () => ({ default: { connect: mockConnect } }));
@@ -11,6 +12,8 @@ import type { RabbitMqConfig } from "./types.js";
 
 class FakeChannel extends EventEmitter {
   assertQueue = vi.fn().mockResolvedValue(undefined);
+  checkQueue = vi.fn().mockResolvedValue({ consumerCount: 2, messageCount: 0 });
+  cancel = vi.fn().mockResolvedValue(undefined);
   prefetch = vi.fn().mockResolvedValue(undefined);
   consume = vi.fn().mockResolvedValue(undefined);
   ack = vi.fn();
@@ -42,6 +45,65 @@ const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 afterEach(() => vi.clearAllMocks());
+
+describe("two-worker shard preference", () => {
+  it("keeps existing deployments unchanged and validates the preferred subset", () => {
+    expect(primaryShards(undefined, [0, 1, 2, 3])).toBeUndefined();
+    expect(primaryShards("0, 1", [0, 1, 2, 3])).toEqual(new Set([0, 1]));
+    for (const invalid of ["0,0", "0,", "-1", "2", "0,1x", "1.0"]) {
+      expect(() => primaryShards(invalid, [0, 1])).toThrow("OPENCLAW_PRIMARY_SHARDS");
+    }
+  });
+
+  it("yields only an idle backup to its peer and remains subscribed for the next failure", async () => {
+    vi.useFakeTimers();
+    const conn = new FakeConnection();
+    const ch = conn.channel;
+    const controls = new FakeChannel();
+    conn.createChannel.mockResolvedValueOnce(ch).mockResolvedValueOnce(controls);
+    ch.consume
+      .mockResolvedValueOnce({ consumerTag: "first" })
+      .mockResolvedValue({ consumerTag: "next" });
+    ch.checkQueue.mockResolvedValueOnce({ consumerCount: 1, messageCount: 0 });
+    mockConnect.mockResolvedValue(conn);
+    const turn = Promise.withResolvers<void>();
+    const client = new RabbitMqClient(
+      { ...config, singleActive: true, standby: true },
+      logger,
+      () => turn.promise,
+      vi.fn(),
+    );
+    const run = client.start();
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(ch.cancel).not.toHaveBeenCalled();
+      const delivery = ch.consume.mock.calls[0][1]({ content: Buffer.from("working") });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(ch.cancel).not.toHaveBeenCalled();
+      turn.resolve();
+      await delivery;
+      ch.checkQueue.mockResolvedValueOnce({ consumerCount: 2, messageCount: 1 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(ch.cancel).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(ch.cancel).toHaveBeenCalledExactlyOnceWith("first");
+      expect(ch.consume).toHaveBeenCalledTimes(2);
+      expect(controls.cancel).not.toHaveBeenCalled();
+      expect(controls.consume).toHaveBeenCalledTimes(1);
+      await ch.consume.mock.calls[1][1]({ content: Buffer.from("second failure") });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(ch.cancel).toHaveBeenLastCalledWith("next");
+      expect(ch.consume).toHaveBeenCalledTimes(3);
+      expect(ch.ack).toHaveBeenCalledTimes(2);
+    } finally {
+      turn.resolve();
+      await client.stop();
+      await run;
+      expect(vi.getTimerCount()).toBe(0);
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("RabbitMqClient connection resilience", () => {
   it("rejects a wrong shard or missing identity without disrupting the next delivery", async () => {

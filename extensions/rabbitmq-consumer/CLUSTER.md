@@ -54,6 +54,10 @@ Worker 使用环境变量 `OPENCLAW_CLUSTER_ACCESS_KEY_ID` 和 `OPENCLAW_CLUSTER
 3. 保留 `namespace: "prod"`、`shardCount: 4` 和 `shards: [0, 1, 2, 3]`。若 `workerId` 引用环境变量 `OPENCLAW_WORKER_ID`，在第二台电脑的 `.env` 里改成独立的值，例如 `test-worker-02`。若直接填写了 `workerId`，请修改该字段。检查本机的工作区及插件路径。
 4. 重新启动两台测试 Worker。测试发送端使用下节的 `routeTurn`，基础名传 `MessageProxy_test`。每条消息只发送到计算出的一个分片，即 `MessageProxy_test.prod.0` 至 `MessageProxy_test.prod.3`，取消消息发送到对应的 `.control` 队列。检查每个分片都有两个订阅者，其中一个处于活动状态。
 
+**双机分工与接管**。两台都订阅全部四个分片。在各自的私有环境配置中，A 设置 `OPENCLAW_PRIMARY_SHARDS=0,1`，B 设置 `OPENCLAW_PRIMARY_SHARDS=2,3`。两个列表应互补。每台只配置自己优先处理的分片。留空时沿用 RabbitMQ 的默认单活选择。这个选项仅供两台 Worker 配对使用，不要给第三台沿用相同分工。
+
+一台掉线后，RabbitMQ 检测到连接失效便将其分片交给另一台。备用节点每 5 秒检查主队列。发现两个订阅者、没有积压且本机在途处理已完成时，备用节点取消并重新注册自己的聊天订阅，让主节点接回。持续有积压时会推迟交回。控制队列始终独立消费。观察主队列的 active 标志并用多个新窗口验证，同一个会话始终路由到同一分片，分片各半不保证请求量各半。切换前让旧任务完成，避免将跨机中断误解成可无损重放。
+
 仅修改队列基础名会保留原来的会话映射。若仍连接原 MySQL 和 MinIO，测试消息可以修改原始数据。联调前请核对存储目标，并使用专用测试用户、会话及历史记录。
 
 ### 旧部署兼容
