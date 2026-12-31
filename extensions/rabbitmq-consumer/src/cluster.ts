@@ -3,6 +3,7 @@ import { isIPv4 } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { PluginLogger } from "../api.js";
+import { createWorkerId } from "./auto-balance.js";
 import { startCompletionDelivery } from "./cluster-completions.js";
 import {
   acquireLease,
@@ -51,9 +52,13 @@ const settings = z
     relay: z.literal(false).optional(),
     useHistoryDatabase: z.boolean().optional(),
     namespace: z.string().regex(/^[a-z0-9_-]{1,48}$/u),
-    workerId: z.string().regex(/^[a-zA-Z0-9._-]{1,96}$/u),
+    autoBalance: z.boolean().optional(),
+    workerId: z
+      .string()
+      .regex(/^[a-zA-Z0-9._-]{1,96}$/u)
+      .optional(),
     shardCount: z.number().int().min(1).max(256),
-    shards: z.array(z.number().int().nonnegative()).max(32),
+    shards: z.array(z.number().int().nonnegative()).max(32).optional(),
     workflow: z
       .strictObject({
         timeoutSeconds: z.number().int().min(30).max(86400).optional(),
@@ -78,12 +83,37 @@ const settings = z
       }),
     ]),
   })
-  .refine(
-    (s) =>
-      (s.shards.length > 0 || !!s.workflow?.services.length) &&
-      new Set(s.shards).size === s.shards.length &&
-      s.shards.every((id) => id < s.shardCount),
-  );
+  .transform((s, ctx) => {
+    if (s.autoBalance) {
+      if (s.workerId !== undefined || s.shards !== undefined || s.shardCount > 32) {
+        ctx.addIssue({
+          code: "custom",
+          message: "autoBalance requires 1–32 shards. Omit workerId and shards.",
+        });
+        return z.NEVER;
+      }
+      return {
+        ...s,
+        workerId: createWorkerId(),
+        shards: Array.from({ length: s.shardCount }, (_, i) => i),
+      };
+    }
+    const { workerId, shards } = s;
+    if (
+      !workerId ||
+      !shards ||
+      (!shards.length && !s.workflow?.services.length) ||
+      new Set(shards).size !== shards.length ||
+      shards.some((id) => id >= s.shardCount)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Manual mode requires a workerId and valid shard assignments",
+      });
+      return z.NEVER;
+    }
+    return { ...s, workerId, shards };
+  });
 export type ClusterSettings = z.infer<typeof settings>;
 export function clusterSettings(raw: unknown) {
   if (raw === undefined || z.object({ enabled: z.literal(false) }).safeParse(raw).success) {

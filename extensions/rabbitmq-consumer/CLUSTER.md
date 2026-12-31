@@ -1,6 +1,6 @@
 # RabbitMQ 多节点运行与迁移指南
 
-集群默认关闭。单机和原队列保持原有行为。新部署使用两个 OpenClaw Worker，各自在本地处理文件。业务后端直发分片，RabbitMQ 选择每个分片的活动消费者，MySQL 决定执行权和最新已提交版本。MinIO 保存会话快照、附件和业务成果。换节点后，Worker 按清单恢复文件，无需共享挂载。
+集群默认关闭。单机和原队列保持原有行为。多个 OpenClaw Worker 各自在本地处理文件。业务后端直发分片，RabbitMQ 选择每个分片的活动消费者，MySQL 决定执行权和最新已提交版本。MinIO 保存会话快照、附件和业务成果。换节点后，Worker 按清单恢复文件，无需共享挂载。
 
 **升级提醒**　此版本已移除内置 Relay。先暂停生产者，等原队列、分片、控制消息、回调及正在执行的任务全部处理完，停掉旧消费者。旧版已提交但未送达的完成事件要先核对。补建完成通知表，更新生产者和 Worker，移除 relay 字段。旧配置 relay 为 true 会被拒绝。尚未改造的上游可先保留单机部署。
 
@@ -10,14 +10,46 @@
 
 在这种部署中，`historyDb.database` 和 `writerDb.database` 保持业务库，业务查询仍使用原默认库。技能表在独立库时设置 `SKILLS_MYSQL_DATABASE`，沿用读连接的主机和账号。迁移进程的 `MYSQL_DATABASE` 必须填历史表和两张集群表所在的同一个库。单独设置 `LOBSTER_HISTORY_DATABASE` 不会切换迁移器的数据库。
 
-- 使用 MySQL 8 的同一个可写主库。对写库的默认数据库分别执行 `migrations/cluster.sql` 和 `migrations/completions.sql`，已有会话表只需执行后者。历史表、会话表、通知表均使用 InnoDB。插件启动会检查表，不会自动建表。跨库历史表必须位于同一实例，给写账号提供跨库的读写权限。建议历史表以 user_id、session_id、id 建联合索引。
+- 使用 MySQL 8 的同一个可写主库。在选定的集群库分别执行 `migrations/cluster.sql` 和 `migrations/completions.sql`，已有会话表只需执行后者。历史表、会话表、通知表均使用 InnoDB。插件启动会检查这三张表，不会自动创建它们。跨库历史表必须位于同一实例，给写账号提供跨库的读写权限。建议历史表以 user_id、session_id、id 建联合索引。
 - 在现有 MinIO 创建两个私有桶，例如 `openclaw-prod` 和 `openclaw-archive`。运行桶只授权 Worker 对 `openclaw/v1/*` 执行 GetObject、PutObject。归档桶仅授权离线管理员对 `openclaw/archive/v1/*` 执行相同操作。禁止匿名访问和自动过期，独立备份 MySQL 及对象数据。不要复用公开下载桶或管理员密钥。单机 MinIO 仍有单点故障风险。
 - 每个租户部署使用独立 namespace、私有存储和队列权限。同一部署内 user_id 和历史记录 id 均须全局唯一。禁止让浏览器直接生产消息。仅允许认证后的业务后端写入历史记录、topic 和队列。相同 namespace 的所有聊天节点使用同一个 Mercure Hub。
 - 每个会话在各节点的本地 Workspace 下使用 `.openclaw/cluster/<scope>/`。scope 由 namespace、用户、窗口派生。`uploads`、`runs` 和附件索引按清单恢复，当前轮次只写自己的 `runs/<historyId>/`。旧文件按只读管理。工具权限要限制在本次会话的目录内，勿向模型暴露 MinIO 密钥。路径检查无法取代操作系统权限或沙箱隔离。
 - 所有节点使用相同版本的模板、Skills、模型配置和系统提示。不要共享 Gateway 状态目录、运行中的 JSONL、认证、会话索引和浏览器配置。USER.md、MEMORY.md 和本机偏好不会同步。
 - 运行时单对象最多 100 MiB，常规附件下载上限 60 MiB。每窗口清单最多 512 个资料文件、512 MiB。仅同步已登记附件、附件索引和 runs 允许的成果。任意脚本、项目目录和中间状态不实时共享。完整迁移归档单独保留这些文件，按 8 MiB 分块。
 
-## 2. 双节点示例
+## 2. 选择分片分配方式
+
+### 自动分配（多台 Windows 电脑共用配置）
+
+适合所有聊天 Worker 都能订阅全部分片的部署。各台电脑可使用同一份私有 `.env` 和 `cluster.json`。在 `openclaw.json` 的 `plugins.entries.rabbitmq-consumer.config` 下设置 `"cluster": { "$include": "./cluster.json" }`，也可以直接内嵌下方对象。已有用户只修改分片分配方式，保留自己的存储设置和会话路由。
+
+```json
+{
+  "enabled": true,
+  "autoBalance": true,
+  "namespace": "prod",
+  "shardCount": 4,
+  "useHistoryDatabase": true,
+  "storage": {
+    "kind": "minio",
+    "endpoint": "https://minio.example.internal:9000",
+    "region": "us-east-1",
+    "bucket": "example-private",
+    "prefix": "oc-live"
+  }
+}
+```
+
+1. 所有节点连接同一 RabbitMQ、同一个 MySQL 写库及同一 MinIO 运行前缀。保留队列基础名、namespace、分片总数、历史库、密钥和其他插件设置。不要把配置文件、备份或密钥提交到 Git。
+2. 先更新代码。等本机任务结束再停本机 Worker，在 `cluster.json` 中删除 `workerId` 和 `shards`，加入 `"autoBalance": true`。所有其他引用也移除后，`.env` 可删除 `OPENCLAW_WORKER_ID` 和 `OPENCLAW_PRIMARY_SHARDS`。自动模式忽略这两项。每次启动由主机名和随机后缀生成进程标识，同名电脑也可使用。每台电脑仍使用本地独立的状态目录。
+3. 首次启动若缺少 `openclaw_workers`，自动模式会在会话表所在库尝试建表。没有 `CREATE` 权限时管理员可提前执行 [workers.sql](./migrations/workers.sql)。新表运行时只需 `SELECT`、`INSERT`、`UPDATE`，过期位置会复用。原有表的权限要求保持不变。
+4. 启动这台 Worker，确认所有聊天和控制队列都有订阅，再依次升级其余节点。新旧模式混用期间分工可能不均。全部升级后，在日志中查找 `[CLUSTER] Auto balance`、`online` 和 `preferred`。它们表示期望分工，实际活动消费者以 RabbitMQ 的 active 标志为准。回退时逐台恢复原本配对的手动配置和环境变量，注册记录会自动失效，无需删除表或重新迁移。
+
+每个 Worker 订阅全部聊天分片及各自的控制队列。全部聊天订阅就绪后，每 5 秒向写库登记一次，按队列基础名和 namespace 区分集群。正常退出立即注销，异常中断后记录按数据库时间 20 秒过期。RabbitMQ 检测到连接中断后可直接接管，重新分配偏好无须阻塞消息投递。注册表查询失败或名单过期时仅暂停主动交接，保留现有订阅。处理新消息仍需要会话数据库可用。
+
+在线节点按标识排序，依次轮流分配分片。以四个分片为例，一台时全部由它处理，两台时各两个，三台时按 2、1、1 分配，四台时各一个。更多节点作为备用。自动模式支持 1 至 32 个分片。不要因增减节点修改分片总数，否则会改变已有会话的路由。仅在订阅数量与在线名单一致、该队列没有积压且本机在途任务结束后交接。持续繁忙的队列会延迟交接。相同会话始终发往同一分片，均衡的是分片数量，实际消息量和耗时可能不同。独立工作流服务队列保持原订阅规则。
+
+### 手动分配（保留旧配置）
 
 也支持同一个私有 MinIO 桶中的两个独立文件夹。在下面的 storage 中设置共享桶名和 `"prefix": "oc-live"`，迁移时将 OC_MINIO_BUCKET 和 OC_ARCHIVE_BUCKET 设为同一个桶，并分别设置 OC_MINIO_PREFIX=oc-live 和 OC_ARCHIVE_PREFIX=oc-backup。两台 Worker 只配置运行前缀，运行账号只授权 `oc-live/v1/*`，归档账号只授权 `oc-backup/v1/*`。不要授予整桶访问。已有数据的部署应保持原前缀，切换配置不会搬迁已有对象。未设置前缀的双桶示例沿用原有对象路径。
 
@@ -47,7 +79,7 @@ Worker 使用环境变量 `OPENCLAW_CLUSTER_ACCESS_KEY_ID` 和 `OPENCLAW_CLUSTER
 
 每轮以 MySQL 的版本和快照摘要为准。MinIO 模式按摘要检查本地缓存，缺失时下载，冲突时拒绝覆盖。每节点最多缓存 1024 个快照路径，不自动清理磁盘文件。运维清理需避开正在执行的轮次。新部署请先按[批量迁移指南](./migrations/MINIO.md)演练。
 
-### Windows 双机测试（保留四个分片）
+### Windows 双机手动测试（保留四个分片）
 
 1. 两台电脑使用同一版本的代码。在运行 OpenClaw 的 Windows 账户下，用资源管理器打开 `%USERPROFILE%\.openclaw`。通过安全渠道复制该目录中的 `.env` 和 `openclaw.json`。如果 `cluster` 使用 `"$include": "./cluster.json"`，请一并复制同目录的 `cluster.json`。不要把私有配置提交到 Git。
 2. 在两台电脑的 `.env` 中都设置 `RABBITMQ_QUEUE=MessageProxy_test`。如果项目目录也有 `.env`，同步该值。检查 `openclaw.json` 中的 `plugins.entries.rabbitmq-consumer.config.rabbitmq.queue`，显式设置的值优先，也应为 `MessageProxy_test`。

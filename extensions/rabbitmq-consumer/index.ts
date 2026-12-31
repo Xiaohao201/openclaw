@@ -1,5 +1,6 @@
 import { abortAgentHarnessRun, definePluginEntry, type OpenClawPluginApi } from "./api.js";
 import { shardQueue } from "./routing.js";
+import { startBalancer, workerRegistry } from "./src/auto-balance.js";
 import { createCancellationService } from "./src/cancellation-service.js";
 import { processChatMessage, resolveTurnTimeoutMs, warmupAgent } from "./src/chat-pipeline.js";
 import { createDispatch, internalDelivery, serviceQueue } from "./src/cluster-dispatch.js";
@@ -110,6 +111,7 @@ function resolveWriterConfig(pluginConfig: Record<string, unknown>): WriterDbCon
 
 /** Module-level references for service lifecycle management (avoids mutating the api object). */
 let clients: RabbitMqClient[] = [];
+let balancerRef: ReturnType<typeof startBalancer> | undefined;
 let clusterRef: Awaited<ReturnType<typeof createCluster>> | undefined;
 let cancellationRef: ReturnType<typeof createCancellationService> | undefined;
 let historyRef: HistoryManager | undefined;
@@ -263,17 +265,19 @@ export default definePluginEntry({
         const history = new HistoryManager(pluginConfig.historyDb, writerConfig);
         historyRef = history;
         const settings = clusterSettings(api.pluginConfig?.cluster);
-        const preferred = settings
-          ? primaryShards(process.env.OPENCLAW_PRIMARY_SHARDS, settings.shards)
-          : undefined;
-        const cluster = settings
-          ? await createCluster(
-              settings,
-              history.clusterDatabase(settings.useHistoryDatabase),
-              ctx.logger,
-              new MercurePusher(pluginConfig.mercure),
-            )
-          : undefined;
+        const preferred =
+          settings && !settings.autoBalance
+            ? primaryShards(process.env.OPENCLAW_PRIMARY_SHARDS, settings.shards)
+            : undefined;
+        const db = settings ? history.clusterDatabase(settings.useHistoryDatabase) : undefined;
+        const registry =
+          settings?.autoBalance && db
+            ? await workerRegistry(db.pool, pluginConfig.rabbitmq.queue, settings)
+            : undefined;
+        const cluster =
+          settings && db
+            ? await createCluster(settings, db, ctx.logger, new MercurePusher(pluginConfig.mercure))
+            : undefined;
         clusterRef = cluster;
         const cancellations = createCancellationService({
           history,
@@ -397,12 +401,18 @@ export default definePluginEntry({
             },
           });
         const messageConsumer = consumer();
+        const balancer =
+          settings && registry
+            ? startBalancer(registry, settings.workerId, settings.shardCount, ctx.logger)
+            : undefined;
+        balancerRef = balancer;
         const queues = settings
           ? settings.shards.map((id) => ({
               ...base,
               queue: shardQueue(base.queue, settings.namespace, id),
               singleActive: true,
               standby: preferred !== undefined && !preferred.has(id),
+              membership: balancer?.shard(id),
             }))
           : [base];
         clients = queues.map(
@@ -431,6 +441,8 @@ export default definePluginEntry({
         cancellationRef?.stop();
         await Promise.all(clients.map((client) => client.stop()));
         clients = [];
+        await balancerRef?.close();
+        balancerRef = undefined;
         await clusterRef?.close();
         clusterRef = undefined;
         cancellationRef = undefined;

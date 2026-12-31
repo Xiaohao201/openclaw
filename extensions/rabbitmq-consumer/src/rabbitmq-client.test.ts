@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { routeTurn } from "../routing.js";
 import { createMessageConsumer } from "./message-consumer.js";
@@ -46,6 +47,38 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 afterEach(() => vi.clearAllMocks());
 
+it("keeps subscriptions when the plan changes during a probe or the broker disagrees", async () => {
+  vi.useFakeTimers();
+  const conn = new FakeConnection();
+  const ch = conn.channel;
+  const detach = vi.fn();
+  const membership = {
+    connected: () => detach,
+    standby: vi.fn().mockReturnValue({ owner: "a", count: 3 }),
+  };
+  const probe = createDeferred<{ consumerCount: number; messageCount: number }>();
+  ch.consume.mockResolvedValue({ consumerTag: "auto" });
+  ch.checkQueue.mockReturnValueOnce(probe.promise);
+  mockConnect.mockResolvedValue(conn);
+  const client = new RabbitMqClient({ ...config, membership, singleActive: true }, logger, vi.fn());
+  const run = client.start();
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    membership.standby.mockReturnValue({ owner: "c", count: 3 });
+    probe.resolve({ consumerCount: 3, messageCount: 0 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(ch.cancel).not.toHaveBeenCalled();
+    ch.checkQueue.mockResolvedValue({ consumerCount: 3, messageCount: 0 });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(ch.cancel).toHaveBeenCalledExactlyOnceWith("auto");
+  } finally {
+    await client.stop();
+    await run;
+    expect(detach).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+  }
+});
+
 describe("two-worker shard preference", () => {
   it("keeps existing deployments unchanged and validates the preferred subset", () => {
     expect(primaryShards(undefined, [0, 1, 2, 3])).toBeUndefined();
@@ -66,7 +99,7 @@ describe("two-worker shard preference", () => {
       .mockResolvedValue({ consumerTag: "next" });
     ch.checkQueue.mockResolvedValueOnce({ consumerCount: 1, messageCount: 0 });
     mockConnect.mockResolvedValue(conn);
-    const turn = Promise.withResolvers<void>();
+    const turn = createDeferred<void>();
     const client = new RabbitMqClient(
       { ...config, singleActive: true, standby: true },
       logger,

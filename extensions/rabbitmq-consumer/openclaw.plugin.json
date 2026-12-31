@@ -29,6 +29,10 @@
             "type": "string",
             "pattern": "^[a-zA-Z0-9._-]{1,96}$"
           },
+          "autoBalance": {
+            "type": "boolean",
+            "description": "Automatically identify this worker and balance up to 32 chat shards using the MySQL writer. Omit workerId and shards in this mode. Manual assignments remain the default."
+          },
           "shardCount": {
             "type": "integer",
             "minimum": 1,

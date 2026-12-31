@@ -1,5 +1,6 @@
 import type amqplib from "amqplib";
 import type { PluginLogger } from "../api.js";
+import type { ShardMembership } from "./auto-balance.js";
 
 /** Optional per-machine preference. Every configured shard stays subscribed. */
 export function primaryShards(raw: string | undefined, subscribed: readonly number[]) {
@@ -23,13 +24,17 @@ export async function subscribeStandby(
   queue: string,
   receive: (msg: amqplib.ConsumeMessage | null) => Promise<void>,
   logger: PluginLogger,
+  membership?: ShardMembership,
 ) {
   let inFlight = 0;
   let shouldYield = true;
   let closed = false;
+  let joined: (() => void) | undefined;
+  let lastOwner: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   channel.once("close", () => {
     closed = true;
+    joined?.();
     clearTimeout(timer);
   });
   const consume = () =>
@@ -44,16 +49,39 @@ export async function subscribeStandby(
       }
     });
   let subscription = await consume();
+  if (!closed) {
+    joined = membership?.connected();
+  }
 
   const check = async () => {
     try {
+      const target = membership?.standby();
+      if (membership && !target) {
+        lastOwner = undefined;
+        schedule();
+        return;
+      }
+      if (target && lastOwner !== target.owner) {
+        shouldYield = true;
+        lastOwner = target.owner;
+      }
       const { consumerCount, messageCount } = await channel.checkQueue(queue);
-      if (consumerCount === 1) {
+      const expected = target?.count ?? 2;
+      if (consumerCount < expected) {
         shouldYield = true;
       }
-      // Only the designated backup ever yields. Wait for its entire prefetch window
-      // and the backlog to drain, and never cancel the last known subscription.
-      if (!closed && shouldYield && consumerCount === 2 && !inFlight && !messageCount) {
+      // Wait for the prefetch window and backlog to drain. Recheck membership
+      // after the broker round trip so a late probe cannot act on an old plan.
+      const current = membership?.standby();
+      if (
+        !closed &&
+        shouldYield &&
+        consumerCount === expected &&
+        !inFlight &&
+        !messageCount &&
+        current?.owner === target?.owner &&
+        current?.count === target?.count
+      ) {
         shouldYield = false;
         await channel.cancel(subscription.consumerTag);
         if (!closed) {

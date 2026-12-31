@@ -193,8 +193,12 @@ export class RabbitMqClient {
 
       this.settleMessage(channel, msg, "ack");
     };
-    if (this.config.singleActive && this.config.standby && queue === this.config.queue) {
-      return subscribeStandby(channel, queue, receive, this.logger);
+    if (
+      this.config.singleActive &&
+      (this.config.standby || this.config.membership) &&
+      queue === this.config.queue
+    ) {
+      return subscribeStandby(channel, queue, receive, this.logger, this.config.membership);
     }
     await channel.consume(queue, receive);
   }

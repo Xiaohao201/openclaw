@@ -1,3 +1,5 @@
+import type { ShardMembership } from "./auto-balance.js";
+
 /** RabbitMQ connection config */
 export interface RabbitMqConfig {
   host: string;
@@ -17,6 +19,7 @@ export interface RabbitMqConfig {
   singleActive?: boolean;
   /** In a two-worker pair, yield this shard to the peer once idle. */
   standby?: boolean;
+  membership?: ShardMembership;
 }
 
 /** History database MySQL config */
