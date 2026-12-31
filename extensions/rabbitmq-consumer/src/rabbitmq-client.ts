@@ -1,8 +1,9 @@
 import amqplib from "amqplib";
 import type { PluginLogger } from "../api.js";
+import { InvalidDelivery } from "../routing.js";
 import type { RabbitMqConfig } from "./types.js";
 
-type MessageHandler = (msg: amqplib.ConsumeMessage) => Promise<void>;
+type MessageHandler = (msg: amqplib.ConsumeMessage, queue?: string) => Promise<void>;
 
 /**
  * RabbitMQ client with automatic reconnection and exponential backoff.
@@ -132,7 +133,13 @@ export class RabbitMqClient {
     }
 
     this.channel = await this.connection.createChannel();
-    await this.channel.assertQueue(this.config.queue, { durable: true });
+    this.channel.on("error", () => {
+      /* A queue declaration can fail before consumeLoop attaches listeners. */
+    });
+    await this.channel.assertQueue(this.config.queue, {
+      durable: true,
+      ...(this.config.singleActive ? { arguments: { "x-single-active-consumer": true } } : {}),
+    });
     await this.channel.prefetch(this.config.prefetch);
 
     this.logger.info(`[RABBITMQ] Started consuming from queue: ${this.config.queue}`);
@@ -141,6 +148,9 @@ export class RabbitMqClient {
 
     if (this.controlHandler) {
       this.controlChannel = await this.connection.createChannel();
+      this.controlChannel.on("error", () => {
+        /* Connection setup reports declaration errors. */
+      });
       const controlQueue = `${this.config.queue}.control`;
       await this.controlChannel.assertQueue(controlQueue, { durable: true });
       await this.controlChannel.prefetch(32);
@@ -156,14 +166,27 @@ export class RabbitMqClient {
   ): Promise<void> {
     await channel.consume(queue, async (msg) => {
       if (!msg) {
+        // The broker can cancel a consumer without closing its channel.
+        if (this.consuming) {
+          await channel.close().catch(() => {});
+        }
         return;
       }
 
       try {
-        await handler(msg);
+        if (this.config.singleActive) {
+          await handler(msg, queue);
+        } else {
+          await handler(msg);
+        }
       } catch (error) {
         this.logger.error(`[RABBITMQ] Message handler error: ${String(error)}`);
-        this.settleMessage(channel, msg, "nack");
+        if (this.config.singleActive && !(error instanceof InvalidDelivery)) {
+          // Keep unsettled cluster deliveries on the broker. Reconnect with backoff.
+          await channel.close().catch(() => {});
+        } else {
+          this.settleMessage(channel, msg, "nack");
+        }
         return;
       }
 

@@ -1184,6 +1184,9 @@ importers:
 
   extensions/rabbitmq-consumer:
     dependencies:
+      '@aws-sdk/client-s3':
+        specifier: 3.1028.0
+        version: 3.1028.0
       '@mariozechner/pi-coding-agent':
         specifier: 0.66.1
         version: 0.66.1(@modelcontextprotocol/sdk@1.29.0(zod@4.3.6))(ws@8.20.0)(zod@4.3.6)

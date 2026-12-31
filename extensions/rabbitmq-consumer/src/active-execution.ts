@@ -2,7 +2,7 @@ import path from "node:path";
 
 const executions = new Map<
   string,
-  { signal?: AbortSignal; workspaceDir?: string; imageRequirements?: string }
+  { signal?: AbortSignal; workspaceDir?: string; imageRequirements?: string; businessRoot?: string }
 >();
 
 /** Execution keys are unique per history row, never shared with a later turn. */
@@ -11,8 +11,9 @@ export function registerActiveExecution(
   signal?: AbortSignal,
   workspaceDir?: string,
   imageRequirements?: string,
+  businessRoot?: string,
 ): () => void {
-  const execution = { signal, workspaceDir, imageRequirements };
+  const execution = { signal, workspaceDir, imageRequirements, businessRoot };
   executions.set(sessionKey, execution);
   return () => {
     if (executions.get(sessionKey) === execution) {
@@ -42,21 +43,28 @@ export function scopeExecutionTool(
   if (toolName === "exec") {
     return { params: { ...params, workdir: directory } };
   }
-  if (toolName !== "write" && toolName !== "edit") {
-    return undefined;
-  }
   const field = typeof params.path === "string" ? "path" : "file_path";
   const supplied = params[field];
   if (typeof supplied !== "string") {
     return undefined;
   }
-  const target = path.resolve(directory, supplied);
-  const relative = path.relative(directory, target);
+  let base = directory;
+  if (
+    toolName === "read" &&
+    execution.businessRoot &&
+    /^(?:uploads|runs|\.openclaw\/context\/attachments)\//u.test(supplied.replaceAll("\\", "/"))
+  ) {
+    base = execution.businessRoot;
+  } else if (toolName !== "write" && toolName !== "edit") {
+    return undefined;
+  }
+  const target = path.resolve(base, supplied);
+  const relative = path.relative(base, target);
   if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     return {
       block: true,
       blockReason:
-        "Write a copy in this execution's output directory; do not modify shared files or another execution's artifacts.",
+        "Keep business file reads inside this session and writes inside the current output directory.",
     };
   }
   return { params: { ...params, [field]: target } };

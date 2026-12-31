@@ -14,6 +14,7 @@ export interface RabbitMqConfig {
    * been raised (see clampPrefetch in index.ts).
    */
   prefetch: number;
+  singleActive?: boolean;
 }
 
 /** History database MySQL config */

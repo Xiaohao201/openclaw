@@ -1,5 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { routeTurn } from "../routing.js";
+import { createMessageConsumer } from "./message-consumer.js";
 
 const { mockConnect } = vi.hoisted(() => ({ mockConnect: vi.fn() }));
 vi.mock("amqplib", () => ({ default: { connect: mockConnect } }));
@@ -42,6 +44,35 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 afterEach(() => vi.clearAllMocks());
 
 describe("RabbitMqClient connection resilience", () => {
+  it("rejects a wrong shard or missing identity without disrupting the next delivery", async () => {
+    const conn = new FakeConnection();
+    mockConnect.mockResolvedValue(conn);
+    const routing = { base: "chat", namespace: "ns", shardCount: 2 };
+    const correct = { userId: "42", sessionId: "a", historyId: 1 };
+    const queue = routeTurn(routing.base, routing, correct);
+    const runChat = vi.fn(async () => {});
+    const consume = createMessageConsumer({ logger, routing, runChat, runWarmup: vi.fn() });
+    const client = new RabbitMqClient({ ...config, queue, singleActive: true }, logger, consume);
+    void client.start();
+    try {
+      await flush();
+      const receive = conn.channel.consume.mock.calls[0][1];
+      expect(queue).toBe("chat.ns.1");
+      for (const session of ["d", "", "a"]) {
+        await receive({
+          content: Buffer.from(
+            JSON.stringify({ id: 1, message: "hello", user_id: "42", session_id: session }),
+          ),
+        });
+      }
+      expect(runChat).toHaveBeenCalledOnce();
+      expect(conn.channel.ack).toHaveBeenCalledOnce();
+      expect(conn.channel.nack).toHaveBeenCalledTimes(2);
+      expect(conn.channel.close).not.toHaveBeenCalled();
+    } finally {
+      await client.stop();
+    }
+  });
   it("attaches a connection 'error' handler so a drop never crashes the process", async () => {
     const conn = new FakeConnection();
     mockConnect.mockResolvedValue(conn);

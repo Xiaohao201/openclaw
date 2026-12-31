@@ -9,6 +9,135 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
+      "cluster": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "useHistoryDatabase": {
+            "type": "boolean",
+            "description": "Keep cluster tables in LOBSTER_HISTORY_DATABASE using the writer connection settings. Defaults to the writer's default database."
+          },
+          "namespace": {
+            "type": "string",
+            "pattern": "^[a-z0-9_-]{1,48}$"
+          },
+          "workerId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9._-]{1,96}$"
+          },
+          "shardCount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256
+          },
+          "shards": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "uniqueItems": true,
+            "maxItems": 32
+          },
+          "workflow": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "timeoutSeconds": {
+                "type": "integer",
+                "minimum": 30,
+                "maximum": 86400,
+                "default": 1800
+              },
+              "allowed": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,47}$" },
+                "minItems": 1,
+                "maxItems": 32
+              },
+              "services": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,47}$" },
+                "uniqueItems": true,
+                "maxItems": 32
+              }
+            },
+            "required": ["allowed", "services"]
+          },
+          "relay": {
+            "const": false,
+            "description": "Publish directly to the conversation shard. The old relay must be disabled."
+          },
+          "storage": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "minio" },
+                  "bucket": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$" },
+                  "prefix": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+                    "description": "Optional private top-level folder for runtime objects, without a slash."
+                  },
+                  "region": { "type": "string", "pattern": "^[a-z0-9-]{1,64}$" },
+                  "endpoint": {
+                    "type": "string",
+                    "pattern": "^https?://[a-z0-9-]+(?:\\.[a-z0-9-]+)*(?::[1-9][0-9]{0,4})?$"
+                  },
+                  "allowInsecureHttp": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Only for a trusted private IPv4 network without TLS. Prefer HTTPS."
+                  }
+                },
+                "required": ["kind", "bucket", "region", "endpoint"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": ["nas", "directory"]
+                  },
+                  "root": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["kind", "root"]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "oss"
+                  },
+                  "bucket": {
+                    "type": "string"
+                  },
+                  "region": {
+                    "type": "string"
+                  },
+                  "endpoint": {
+                    "type": "string",
+                    "pattern": "^https://[a-z0-9.-]+$"
+                  }
+                },
+                "required": ["kind", "bucket", "region", "endpoint"]
+              }
+            ]
+          }
+        },
+        "required": ["enabled"]
+      },
       "rabbitmq": {
         "type": "object",
         "additionalProperties": false,

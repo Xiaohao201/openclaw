@@ -174,6 +174,85 @@ describe("processChatMessage", () => {
         : [];
     });
 
+  it("requires durable recovery before dispatch and a fenced checkpoint before done", async () => {
+    const { historyManager, updateResponse, updateMetadata } = createHistoryManagerMock();
+    const events: string[] = [];
+    const cluster = {
+      workspace: {
+        restore: async () => Buffer.from("previous"),
+        recovery: async () => {
+          events.push("recovery");
+          return {};
+        },
+        complete: async () => {
+          events.push("upload");
+          return {};
+        },
+      },
+      claim: async () => {
+        events.push("claim");
+        return true;
+      },
+      complete: async () => {
+        events.push("commit");
+      },
+      ready: async () => {
+        events.push("ready");
+      },
+    } as unknown as import("./cluster-lease.js").ClusterLease;
+    const runtime = createRuntimeMock({
+      workspaceDir,
+      onRun: () => {
+        events.push("run");
+      },
+      sessionMessages: [{ role: "assistant", content: "answer" }],
+    });
+    const cancellation = {
+      owner: "test",
+      policy: { timeoutMs: 5000, maxRetries: 0 },
+      claim: vi.fn(),
+      save: vi.fn(),
+      track: vi.fn(),
+    };
+    const chat = () =>
+      processChatMessage(
+        createChatMessage(),
+        historyManager,
+        mercureConfig,
+        runtime,
+        logger,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {},
+        undefined,
+        { cluster, cancellation },
+      );
+    snapshotMocks.prepare.mockResolvedValue({ sessionFile: "snapshot.jsonl" });
+    expect(await chat()).toBe("answer");
+    expect(events).toEqual(["recovery", "claim", "run", "upload", "commit", "ready"]);
+    expect(snapshotMocks.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ clusterPrefix: Buffer.from("previous") }),
+    );
+    expect(cancellation.claim).not.toHaveBeenCalled();
+    expect(updateResponse).not.toHaveBeenCalled();
+    expect(
+      updateMetadata.mock.calls.some(([, patch]) => patch.completionStatus === "completed"),
+    ).toBe(false);
+    expect(terminalEvents().some((e) => e.type === "done")).toBe(false);
+    events.length = 0;
+    snapshotMocks.commit.mockResolvedValueOnce(false);
+    expect(await chat()).toMatch(/^Error:/);
+    expect(events).toEqual(["recovery", "claim", "run"]);
+    expect(terminalEvents().some((e) => e.type === "error")).toBe(true);
+    vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 503 }));
+    await expect(chat()).resolves.toBe("answer");
+    expect(events.at(-1)).toBe("ready");
+  });
+
   it("checks execution-time credits before starting any model work", async () => {
     const { historyManager } = createHistoryManagerMock();
     const run = vi.fn();

@@ -705,6 +705,52 @@ vi.mock("openclaw/plugin-sdk/mysql-pool", async () => {
   };
 });
 
+it("routes cluster state to the history schema on the writer only when opted in", async () => {
+  vi.stubEnv("LOBSTER_HISTORY_DATABASE", "fixture_history");
+  const writer = { ...DB_CONFIG, user: "writer", host: "writer.test" };
+  const manager = new HistoryManager(DB_CONFIG, writer);
+  try {
+    vi.mocked(mysql.createPool).mockClear();
+    mockExecute.mockReset().mockResolvedValue([[], undefined]);
+    const normal = manager.clusterDatabase();
+    expect(mysql.createPool).toHaveBeenLastCalledWith(writer);
+    vi.stubEnv("LOBSTER_HISTORY_DATABASE", "changed_after_start");
+    const cluster = manager.clusterDatabase(true);
+    expect(cluster.table).toBe("`fixture_history`.`history_messages`");
+    expect(cluster.pool).not.toBe(normal.pool);
+    expect(mysql.createPool).toHaveBeenLastCalledWith({ ...writer, database: "fixture_history" });
+    expect(manager.clusterDatabase(true).pool).toBe(cluster.pool);
+    await manager.getSystemPrompts({ warn: vi.fn() });
+    expect(manager.clusterDatabase().pool).toBe(normal.pool);
+    await manager.getRecord(1);
+    expect(mysql.createPool).toHaveBeenLastCalledWith(DB_CONFIG);
+    expect(mysql.createPool).toHaveBeenCalledTimes(3);
+    await manager.close();
+    expect(cluster.pool.end).toHaveBeenCalledOnce();
+    expect(normal.pool.end).toHaveBeenCalledOnce();
+  } finally {
+    await manager.close();
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+  }
+});
+
+it("requires an explicit history schema for opt-in and reuses a matching writer", async () => {
+  vi.stubEnv("LOBSTER_HISTORY_DATABASE", undefined);
+  const missing = new HistoryManager(DB_CONFIG);
+  vi.stubEnv("LOBSTER_HISTORY_DATABASE", DB_CONFIG.database);
+  const same = new HistoryManager(DB_CONFIG);
+  try {
+    expect(() => missing.clusterDatabase(true)).toThrow(/LOBSTER_HISTORY_DATABASE/);
+    expect(same.clusterDatabase(true).pool).toBe(same.clusterDatabase().pool);
+  } finally {
+    await missing.close();
+    await same.close();
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+  }
+});
+
 it("routes production history into its own database without moving role lookups", async () => {
   vi.stubEnv("LOBSTER_HISTORY_DATABASE", "agentscope_service");
   const manager = new HistoryManager(DB_CONFIG);

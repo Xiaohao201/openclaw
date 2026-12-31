@@ -103,7 +103,11 @@ export function createCancellationService({
   }
 
   async function persist(turn: ChatCancelMessage, fields: Record<string, unknown>, runId?: string) {
-    const state = fields.cancelReviewAt ? "review" : (fields.cancellationStatus ?? "observed");
+    const state = fields.cancelReviewAt
+      ? "review"
+      : typeof fields.cancellationStatus === "string"
+        ? fields.cancellationStatus
+        : "observed";
     const context = `operation=writeCancellation historyId=${turn.historyId} state=${state}`;
     // A classifier handoff can create the run ID needed by a later confirmation.
     if (!outbox.matches(turn)) {
@@ -117,7 +121,7 @@ export function createCancellationService({
     try {
       await outbox.enqueue(turn, fields, runId);
     } catch (error) {
-      return park(`${context} storageCode=${historyDbErrorCode(error)}`);
+      await park(`${context} storageCode=${historyDbErrorCode(error)}`);
     }
   }
   async function recover() {
@@ -141,7 +145,7 @@ export function createCancellationService({
   return {
     signal,
     recover,
-    async checkCancellations(messages: ChatCancelMessage[]) {
+    async checkCancellations(this: void, messages: ChatCancelMessage[]) {
       await outbox.load();
       // A concurrent replay may remove a local receipt while the SELECT is in flight.
       const local = messages.filter(outbox.matches);
@@ -201,6 +205,7 @@ export function createCancellationService({
     },
     forTurn(turn: ChatCancelMessage): NonNullable<ChatTurnOptions["cancellation"]> {
       return {
+        owner,
         policy: { timeoutMs: config.cancelTimeoutMs, maxRetries: config.cancelMaxRetries },
         claim: (runId) => history.claimChatRun(turn, runId, owner),
         save: (fields, runId) => {

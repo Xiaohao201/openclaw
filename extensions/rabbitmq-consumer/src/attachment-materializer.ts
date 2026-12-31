@@ -76,6 +76,7 @@ export async function materializeAttachments(
   config: OpenClawConfig,
   logger: PluginLogger,
   signal?: AbortSignal,
+  storeAttachment?: (name: string, bytes: Buffer) => Promise<void>,
 ): Promise<MaterializedAttachment[]> {
   if (!attachments.length) {
     return [];
@@ -84,11 +85,13 @@ export async function materializeAttachments(
   const workspaceDir = resolveAgentWorkspaceDir(config, agentId);
   const uploadsDir = path.join(workspaceDir, UPLOADS_SUBDIR);
 
-  try {
-    await mkdir(uploadsDir, { recursive: true });
-  } catch (err) {
-    logger.error(`[ATTACHMENT] Failed to create uploads dir ${uploadsDir}: ${String(err)}`);
-    return [];
+  if (!storeAttachment) {
+    try {
+      await mkdir(uploadsDir, { recursive: true });
+    } catch (err) {
+      logger.error(`[ATTACHMENT] Failed to create uploads dir ${uploadsDir}: ${String(err)}`);
+      return [];
+    }
   }
 
   const results: MaterializedAttachment[] = [];
@@ -105,6 +108,9 @@ export async function materializeAttachments(
       continue;
     }
     // Prefix with fileId to avoid collisions when two uploads share a name.
+    if (!/^[a-zA-Z0-9_-]{1,128}$/u.test(att.fileId)) {
+      continue;
+    }
     const destName = `${att.fileId}-${sanitizeFilename(att.filename)}`;
     const dest = path.join(uploadsDir, destName);
     try {
@@ -112,7 +118,11 @@ export async function materializeAttachments(
       if (signal?.aborted) {
         break;
       }
-      await writeFile(dest, buf);
+      if (storeAttachment) {
+        await storeAttachment(UPLOADS_SUBDIR + "/" + destName, buf);
+      } else {
+        await writeFile(dest, buf);
+      }
       results.push({
         kind: att.kind,
         filename: att.filename,
@@ -126,6 +136,9 @@ export async function materializeAttachments(
           `(agent ${agentId}, ${buf.byteLength} bytes)`,
       );
     } catch (err) {
+      if (storeAttachment) {
+        throw new Error("Cannot materialize cluster attachment", { cause: err });
+      }
       logger.warn(
         `[ATTACHMENT] Failed to download "${att.filename}" from ${att.ref} (skipping): ${String(err)}`,
       );

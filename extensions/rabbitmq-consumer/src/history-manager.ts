@@ -63,6 +63,8 @@ export class HistoryManager {
   private readonly readerConfig: HistoryDbConfig;
   private readonly writerConfig: WriterDbConfig | null;
   private readonly tableSql: string;
+  private readonly historyDatabase: string | undefined;
+  private clusterPool: mysql.Pool | null = null;
   private readerPool: mysql.Pool | null = null;
   private writerPool: mysql.Pool | null = null;
   private readonly metadataWrites = createKeyedSerialQueue();
@@ -80,6 +82,7 @@ export class HistoryManager {
       tableName === DEFAULT_HISTORY_TABLE
         ? process.env.LOBSTER_HISTORY_DATABASE?.trim()
         : undefined;
+    this.historyDatabase = database;
     this.tableSql = database
       ? `${quoteTableIdentifier(database)}.${quoteTableIdentifier(tableName)}`
       : quoteTableIdentifier(tableName);
@@ -108,6 +111,19 @@ export class HistoryManager {
     }
     // Fallback to reader pool when no dedicated writer is configured.
     return this.writerPool ?? this.getReaderPool();
+  }
+
+  clusterDatabase(useHistoryDatabase = false) {
+    const writer = this.writerConfig ?? this.readerConfig;
+    if (!useHistoryDatabase || this.historyDatabase === writer.database) {
+      return { pool: this.getWriterPool(), table: this.tableSql };
+    }
+    if (!this.historyDatabase) {
+      throw new Error("cluster.useHistoryDatabase requires LOBSTER_HISTORY_DATABASE");
+    }
+    // Keep unqualified cluster tables on the history schema without changing business queries.
+    this.clusterPool ??= this.createPool({ ...writer, database: this.historyDatabase });
+    return { pool: this.clusterPool, table: this.tableSql };
   }
 
   /** One consistent read per generation. Missing rows fall back independently during upgrades. */
@@ -518,6 +534,10 @@ export class HistoryManager {
   /** Close all connection pools. */
   async close(): Promise<void> {
     this.shutdown.abort();
+    if (this.clusterPool) {
+      await this.clusterPool.end();
+      this.clusterPool = null;
+    }
     if (this.readerPool) {
       await this.readerPool.end();
       this.readerPool = null;

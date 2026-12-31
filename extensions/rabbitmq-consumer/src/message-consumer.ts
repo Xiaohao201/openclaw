@@ -1,11 +1,13 @@
 import type amqplib from "amqplib";
 import type { PluginLogger } from "../api.js";
+import { InvalidDelivery, routeTurn, scopeForTurn } from "../routing.js";
 import { createCancellationPoller } from "./cancellation-poller.js";
 import { createKeyedSerialQueue } from "./keyed-serial-queue.js";
 import { parseCancel, parseMessage, parseWarmup } from "./message-handler.js";
 import type { ChatCancelMessage, ChatMessage } from "./types.js";
 
 export interface MessageConsumerDeps {
+  routing?: { namespace: string; base: string; shardCount: number; service?: string };
   logger: PluginLogger;
   /** Best-effort per-user agent warmup (chat-pipeline.warmupAgent). */
   runWarmup: (userId: string) => Promise<unknown>;
@@ -55,7 +57,7 @@ function matchesTurn(cancel: ChatCancelMessage, chatMsg: ChatCancelMessage): boo
  */
 export function createMessageConsumer(
   deps: MessageConsumerDeps,
-): (msg: amqplib.ConsumeMessage) => Promise<void> {
+): (msg: amqplib.ConsumeMessage, queue?: string) => Promise<void> {
   const enqueue = createKeyedSerialQueue();
   const poller = deps.checkCancellations
     ? createCancellationPoller({
@@ -68,13 +70,30 @@ export function createMessageConsumer(
   const registeredTurns = new Map<number, RegisteredTurn>();
   const pendingCancels = new Map<number, ChatCancelMessage>();
 
-  return (msg) => {
+  return async (msg, queue) => {
+    const validate = (turn: ChatCancelMessage, kind: "chat" | "cancel" | "warmup") => {
+      const route = deps.routing;
+      if (!route) {
+        return;
+      }
+      if (route.service) {
+        if (kind !== "chat" || !/^wf-[1-9]\d*-[1-9]\d*$/u.test(turn.sessionId)) {
+          throw new InvalidDelivery();
+        }
+        scopeForTurn(route.namespace, turn);
+      } else if (
+        routeTurn(route.base, route, turn, kind === "cancel" ? "cancel" : "chat") !== queue
+      ) {
+        throw new InvalidDelivery();
+      }
+    };
     // Warmup envelopes carry no history id and must be handled before
     // parseMessage (which would reject them). Best-effort, fire silently.
     // A session-aware warmup stays ordered with that window's first chat turn,
     // without blocking the same user's other windows.
     const warmup = parseWarmup(msg.content);
     if (warmup) {
+      validate({ ...warmup, sessionId: warmup.sessionId || "warmup", historyId: 1 }, "warmup");
       deps.logger.info(`[RABBITMQ_CONSUMER] Warmup request: userId=${warmup.userId}`);
       const lane = warmup.sessionId
         ? `user:${warmup.userId}:session:${warmup.sessionId}`
@@ -88,6 +107,7 @@ export function createMessageConsumer(
     // queue so it can interrupt the turn currently occupying that queue.
     const cancel = parseCancel(msg.content);
     if (cancel) {
+      validate(cancel, "cancel");
       const registered = registeredTurns.get(cancel.historyId);
       if (registered && matchesTurn(cancel, registered.identity())) {
         deps.logger.info(
@@ -125,13 +145,20 @@ export function createMessageConsumer(
 
     const chatMsg = parseMessage(msg.content, deps.logger);
     if (!chatMsg) {
+      if (deps.routing) {
+        throw new InvalidDelivery();
+      }
       deps.logger.error("[RABBITMQ_CONSUMER] Failed to parse message");
       return Promise.resolve();
     }
 
+    validate(chatMsg, "chat");
     const existing = registeredTurns.get(chatMsg.historyId);
     if (existing) {
       if (!matchesTurn({ ...chatMsg }, existing.chatMsg)) {
+        if (deps.routing) {
+          throw new InvalidDelivery();
+        }
         return Promise.reject(new Error("Conflicting identity for active history id"));
       }
       // A redelivery must share both execution and cancellation with its original.

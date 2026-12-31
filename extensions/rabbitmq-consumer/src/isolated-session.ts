@@ -32,6 +32,8 @@ export async function prepareIsolatedSession(params: {
   agentId: string;
   request: string;
   originalRequest?: string;
+  /** null means an authoritative empty cluster head. Never reuse a stale local session. */
+  clusterPrefix?: Buffer | null;
   sessions: PluginRuntime["agent"]["session"];
   config?: OpenClawConfig;
   signal?: AbortSignal;
@@ -78,13 +80,17 @@ export async function prepareIsolatedSession(params: {
       }
       const previous = store[conversationKey];
       const sessionId = randomUUID();
-      const source = previous
-        ? sessions.resolveSessionFilePath(previous.sessionId, previous, {
-            agentId: params.agentId,
-            sessionsDir: root,
-          })
-        : undefined;
-      if (source) {
+      const source =
+        previous && params.clusterPrefix === undefined
+          ? sessions.resolveSessionFilePath(previous.sessionId, previous, {
+              agentId: params.agentId,
+              sessionsDir: root,
+            })
+          : undefined;
+      if (params.clusterPrefix) {
+        await fs.writeFile(sessionFile, params.clusterPrefix, { flag: "wx", mode: 0o600 });
+        await fs.writeFile(checkpointFile, params.clusterPrefix, { flag: "wx", mode: 0o600 });
+      } else if (source) {
         // Frozen checkpoints never need the lock of the old running transcript.
         // Legacy migration must be quiescent: never copy a transcript through a live writer.
         const frozen =

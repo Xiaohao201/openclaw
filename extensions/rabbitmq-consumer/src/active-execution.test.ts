@@ -46,6 +46,35 @@ it("scopes artifact tools to the current execution and rejects writes to sibling
   }
 });
 
+it("resolves relative business file reads against the NAS session and leaves local instructions alone", () => {
+  const key = "agent:rabbitmq-42:rabbitmq:42:s1:turn:2";
+  const business = path.resolve("share/workspaces/session");
+  const close = registerActiveExecution(
+    key,
+    undefined,
+    path.join(business, "runs", "2"),
+    undefined,
+    business,
+  );
+  try {
+    for (const file of [
+      "uploads/a.csv",
+      "runs/1/old.pdf",
+      ".openclaw/context/attachments/example.txt",
+    ]) {
+      expect(scopeExecutionTool(key, "read", { path: file, limit: 20 })).toEqual({
+        params: { path: path.join(business, file), limit: 20 },
+      });
+    }
+    expect(scopeExecutionTool(key, "read", { file_path: "runs/../../private" })).toMatchObject({
+      block: true,
+    });
+    expect(scopeExecutionTool(key, "read", { path: "AGENTS.md" })).toBeUndefined();
+  } finally {
+    close();
+  }
+});
+
 it("binds image review requirements to the current task across delivery tools", () => {
   const key = "agent:rabbitmq-42:rabbitmq:42:s1:turn:3";
   const other = "agent:rabbitmq-43:rabbitmq:43:s2:turn:4";

@@ -81,7 +81,7 @@ export async function prepareAttachmentContext(params: {
   message: string;
   hasAttachment: boolean;
   workspaceDir: string;
-}): Promise<{ message: string; archivePath?: string }> {
+}): Promise<{ message: string; archivePath?: string; evidencePaths?: string[] }> {
   const { message, hasAttachment, workspaceDir } = params;
   if (!hasAttachment) {
     return { message };
@@ -143,5 +143,6 @@ export async function prepareAttachmentContext(params: {
     message:
       message.slice(0, boundary.index) + "\n\n" + references + "\n" + message.slice(suffixStart),
     archivePath,
+    evidencePaths: [archivePath, indexPath, ...entries.map((entry) => entry.textPath)],
   };
 }

@@ -1,6 +1,10 @@
 import { abortAgentHarnessRun, definePluginEntry, type OpenClawPluginApi } from "./api.js";
+import { shardQueue } from "./routing.js";
 import { createCancellationService } from "./src/cancellation-service.js";
 import { processChatMessage, resolveTurnTimeoutMs, warmupAgent } from "./src/chat-pipeline.js";
+import { createDispatch, internalDelivery, serviceQueue } from "./src/cluster-dispatch.js";
+import type { ClusterLease } from "./src/cluster-lease.js";
+import { clusterSettings, createCluster } from "./src/cluster.js";
 import { createCollaborationHistoryToolFactory } from "./src/collaboration-history-tool.js";
 import { DownloadManager } from "./src/download-manager.js";
 import { FeedCounter } from "./src/feed-counter.js";
@@ -12,6 +16,7 @@ import {
   createLocalDebugHttpHandler,
   createLocalDebugRunner,
 } from "./src/local-debug.js";
+import { MercurePusher } from "./src/mercure-pusher.js";
 import { createMessageConsumer } from "./src/message-consumer.js";
 import { RabbitMqClient } from "./src/rabbitmq-client.js";
 import { ReportTaskPublisher } from "./src/report-task-publisher.js";
@@ -103,7 +108,8 @@ function resolveWriterConfig(pluginConfig: Record<string, unknown>): WriterDbCon
 }
 
 /** Module-level references for service lifecycle management (avoids mutating the api object). */
-let clientRef: RabbitMqClient | undefined;
+let clients: RabbitMqClient[] = [];
+let clusterRef: Awaited<ReturnType<typeof createCluster>> | undefined;
 let cancellationRef: ReturnType<typeof createCancellationService> | undefined;
 let historyRef: HistoryManager | undefined;
 let downloadRef: DownloadManager | undefined;
@@ -255,6 +261,16 @@ export default definePluginEntry({
         const writerConfig = resolveWriterConfig(api.pluginConfig as Record<string, unknown>);
         const history = new HistoryManager(pluginConfig.historyDb, writerConfig);
         historyRef = history;
+        const settings = clusterSettings(api.pluginConfig?.cluster);
+        const cluster = settings
+          ? await createCluster(
+              settings,
+              history.clusterDatabase(settings.useHistoryDatabase),
+              ctx.logger,
+              new MercurePusher(pluginConfig.mercure),
+            )
+          : undefined;
+        clusterRef = cluster;
         const cancellations = createCancellationService({
           history,
           runtime: api.runtime.subagent,
@@ -289,59 +305,129 @@ export default definePluginEntry({
         // Per-session serialization lives in the consumer (see message-consumer.ts):
         // with prefetch > 1 different windows run concurrently while messages
         // inside one conversation stay strictly ordered.
-        const messageConsumer = createMessageConsumer({
-          logger: ctx.logger,
-          checkCancellations: cancellations.checkCancellations,
-          cancellationPollMs: pluginConfig.chat.cancellationPollMs,
-          shutdown: cancellations.signal,
-          resolveLegacy: cancellations.resolveLegacy,
-          onCancellationObserved: cancellations.observed,
-          runWarmup: (userId) => warmupAgent(userId, api.runtime, ctx.logger),
-          runChat: (chatMsg, abortSignal) =>
-            cancellations.run(() =>
-              processChatMessage(
-                chatMsg,
-                history,
-                pluginConfig.mercure,
-                api.runtime,
-                ctx.logger,
-                downloadRef,
-                topicResolverRef,
-                feedCounterRef,
-                reportPublisherRef,
-                templateLookupRef,
-                skillLookupRef,
-                api.config,
-                usageCurrency,
-                {
-                  turnTimeoutMs: pluginConfig.chat.turnTimeoutMs,
-                  abortSignal,
-                  abortRun: abortAgentHarnessRun,
-                  cancellation: cancellations.forTurn(chatMsg),
-                },
-              ),
-            ),
-        });
-        const client = new RabbitMqClient(
-          pluginConfig.rabbitmq,
-          ctx.logger,
-          messageConsumer,
-          messageConsumer,
+        const base = pluginConfig.rabbitmq;
+        const dispatch = settings?.workflow
+          ? createDispatch(base, settings, history, cancellations.observed)
+          : undefined;
+        const consumer = (service?: string) =>
+          createMessageConsumer({
+            routing: settings
+              ? {
+                  namespace: settings.namespace,
+                  shardCount: settings.shardCount,
+                  base: base.queue,
+                  service,
+                }
+              : undefined,
+            logger: ctx.logger,
+            checkCancellations: cancellations.checkCancellations,
+            cancellationPollMs: pluginConfig.chat.cancellationPollMs,
+            shutdown: cancellations.signal,
+            resolveLegacy: cancellations.resolveLegacy,
+            onCancellationObserved: cancellations.observed,
+            runWarmup: (userId) => warmupAgent(userId, api.runtime, ctx.logger),
+            runChat: async (chatMsg, abortSignal) => {
+              const review = async () => {
+                if (service) {
+                  return;
+                }
+                const pusher = new MercurePusher(pluginConfig.mercure);
+                const topic = chatMsg.topic || chatMsg.userId;
+                await pusher.pushError(
+                  topic,
+                  "协作任务中断或消息顺序异常，请先核实执行结果。",
+                  chatMsg.historyId,
+                );
+                await pusher.pushDone(topic, chatMsg.historyId);
+              };
+              const execute = async (lease?: ClusterLease, loss?: AbortSignal) => {
+                const signal = loss ? AbortSignal.any([abortSignal, loss]) : abortSignal;
+                let prepared: Awaited<ReturnType<NonNullable<typeof dispatch>>> | undefined;
+                if (dispatch && loss) {
+                  try {
+                    prepared = await dispatch(chatMsg, service, signal, loss);
+                  } catch {
+                    loss.throwIfAborted();
+                    if (!signal.aborted) {
+                      ctx.logger.warn(
+                        "[CLUSTER] Workflow unavailable historyId=" + chatMsg.historyId,
+                      );
+                      await review();
+                      return;
+                    }
+                  }
+                }
+                await cancellations.run(() =>
+                  processChatMessage(
+                    prepared?.message ?? chatMsg,
+                    history,
+                    pluginConfig.mercure,
+                    api.runtime,
+                    ctx.logger,
+                    downloadRef,
+                    topicResolverRef,
+                    feedCounterRef,
+                    reportPublisherRef,
+                    templateLookupRef,
+                    skillLookupRef,
+                    api.config,
+                    usageCurrency,
+                    {
+                      turnTimeoutMs: pluginConfig.chat.turnTimeoutMs,
+                      cluster: lease,
+                      leaseLoss: loss,
+                      workflowInputs: prepared?.inputs,
+                      internalStep: !!service,
+                      eventPusher: service ? internalDelivery : undefined,
+                      abortSignal: signal,
+                      abortRun: abortAgentHarnessRun,
+                      cancellation: cancellations.forTurn(chatMsg),
+                    },
+                  ),
+                );
+              };
+              if (!cluster) {
+                return execute();
+              }
+              return cluster.run(chatMsg, cancellations.signal, execute, review);
+            },
+          });
+        const messageConsumer = consumer();
+        const queues = settings
+          ? settings.shards.map((id) => ({
+              ...base,
+              queue: shardQueue(base.queue, settings.namespace, id),
+              singleActive: true,
+            }))
+          : [base];
+        clients = queues.map(
+          (queue) => new RabbitMqClient(queue, ctx.logger, messageConsumer, messageConsumer),
         );
-
-        clientRef = client;
-
-        client.start().catch((err) => {
-          ctx.logger.error(`[RABBITMQ_CONSUMER] Fatal error: ${err}`);
-        });
+        if (settings) {
+          for (const service of settings.workflow?.services ?? []) {
+            const queue = serviceQueue(base.queue, settings.namespace, service);
+            clients.push(
+              new RabbitMqClient(
+                { ...base, queue, singleActive: true },
+                ctx.logger,
+                consumer(service),
+              ),
+            );
+          }
+        }
+        for (const client of clients) {
+          void client.start().catch((err) => {
+            ctx.logger.error(`[RABBITMQ_CONSUMER] Fatal error: ${err}`);
+          });
+        }
       },
 
       async stop(ctx) {
-        if (clientRef) {
-          await clientRef.stop();
-          clientRef = undefined;
-        }
         cancellationRef?.stop();
+        await Promise.all(clients.map((client) => client.stop()));
+        clients = [];
+        await clusterRef?.close();
+        clusterRef = undefined;
         cancellationRef = undefined;
         if (historyRef) {
           await historyRef.close();

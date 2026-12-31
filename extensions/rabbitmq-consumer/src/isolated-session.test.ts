@@ -30,7 +30,12 @@ async function fixture() {
     resolveStorePath: () => path.join(root, "sessions.json"),
     resolveSessionFilePath: (_id: string, entry: { sessionFile: string }) => entry.sessionFile,
   } as unknown as PluginRuntime["agent"]["session"];
-  return (id: number, signal?: AbortSignal, originalRequest?: string) =>
+  return (
+    id: number,
+    signal?: AbortSignal,
+    originalRequest?: string,
+    clusterPrefix?: Buffer | null,
+  ) =>
     prepareIsolatedSession({
       history: { id, userId: "42", sessionId: "s1" },
       userId: "42",
@@ -38,9 +43,21 @@ async function fixture() {
       sessions,
       request: "Generate the weekly report",
       originalRequest,
+      clusterPrefix,
       signal,
     });
 }
+
+it("uses the authoritative remote bytes even when a different local head exists", async () => {
+  const prepare = await fixture();
+  const a = await prepare(1);
+  const remote = await fs.readFile(a.checkpointFile);
+  await prepare(2);
+  const b = await prepare(3, undefined, undefined, remote);
+  expect(await fs.readFile(b.sessionFile)).toEqual(remote);
+  const c = await prepare(4, undefined, undefined, null);
+  await expect(fs.stat(c.sessionFile)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it("retains full inbound evidence in history without exposing it in recovery context", async () => {
   const prepare = await fixture();

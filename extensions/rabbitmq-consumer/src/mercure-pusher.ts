@@ -370,14 +370,17 @@ export class StreamingMercurePusher {
     await this.pending;
   }
 
-  /** Signal that the stream is done: flush remaining buffer + push done event. */
-  async finish(): Promise<void> {
+  /** Drain text before allowing a separately retried completion signal. */
+  async finishText(): Promise<void> {
     await this.flush({ final: true });
     const deliveries = this.artifactLinks?.deliveryLinks();
     if (deliveries) {
       await this.pusher.pushText(this.topic, deliveries, this.historyId);
     }
-    await this.pusher.pushDone(this.topic, this.historyId);
+  }
+  async finish(): Promise<boolean> {
+    await this.finishText();
+    return this.pusher.pushDone(this.topic, this.historyId);
   }
 
   /** Push an error after draining in-flight text pushes. */
